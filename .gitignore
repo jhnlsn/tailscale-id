@@ -1,0 +1,6 @@
+/tsid
+/dist/
+/.release/
+*.test
+*.out
+.DS_Store

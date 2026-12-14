@@ -1,0 +1,101 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+version: 2
+project_name: tsid
+
+before:
+  hooks:
+    - go mod verify
+    # install.sh ships with the tag it was released with.
+    - sh -c 'mkdir -p .release && sed "s/__TSID_VERSION__/{{ .Tag }}/" scripts/install.sh > .release/install.sh'
+
+builds:
+  - id: tsid
+    main: ./cmd/tsid
+    binary: tsid
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/jhnlsn/tailscale-id/internal/version.Version=v{{ .Version }}
+      - -X github.com/jhnlsn/tailscale-id/internal/version.Commit={{ .ShortCommit }}
+      - -X github.com/jhnlsn/tailscale-id/internal/version.Date={{ .CommitDate }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    goos: [linux, darwin, freebsd]
+    goarch: [amd64, arm64, arm]
+    goarm: ["7"]
+    ignore:
+      - goos: darwin
+        goarch: arm
+      - goos: freebsd
+        goarch: arm
+
+archives:
+  - id: tsid
+    # install.sh depends on these names.
+    name_template: '{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}'
+    formats: [tar.gz]
+    files:
+      - README.md
+
+nfpms:
+  - id: tsid
+    package_name: tsid
+    file_name_template: '{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}'
+    homepage: https://github.com/jhnlsn/tailscale-id
+    description: SSH public key distribution over a Tailscale tailnet.
+    maintainer: jhnlsn <jhnlsn@users.noreply.github.com>
+    formats: [deb, rpm, apk]
+    # The same place install.sh uses, so `tsid install` and package upgrades
+    # act on one binary. sshd needs a root-owned path.
+    bindir: /usr/local/bin
+    scripts:
+      postinstall: packaging/postinstall.sh
+      preremove: packaging/preremove.sh
+
+checksum:
+  name_template: checksums.txt
+  extra_files:
+    - glob: .release/install.sh
+
+signs:
+  - cmd: cosign
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - "--bundle=${signature}"
+      - "${artifact}"
+      - --yes
+    artifacts: checksum
+
+snapshot:
+  version_template: "0.0.0-test"
+
+changelog:
+  use: github
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+
+release:
+  extra_files:
+    - glob: .release/install.sh
+
+# Skipped until a tap repository exists and HOMEBREW_TAP_TOKEN is set.
+homebrew_casks:
+  - name: tsid
+    repository:
+      owner: jhnlsn
+      name: homebrew-tailscale-id
+      token: '{{ envOrDefault "HOMEBREW_TAP_TOKEN" "" }}'
+    directory: Casks
+    homepage: https://github.com/jhnlsn/tailscale-id
+    description: SSH public key distribution over a Tailscale tailnet
+    skip_upload: '{{ if envOrDefault "HOMEBREW_TAP_TOKEN" "" }}auto{{ else }}true{{ end }}'
+    caveats: |
+      tsid is not notarized by Apple. If macOS refuses to run it:
+        xattr -d com.apple.quarantine "$(which tsid)"
+      Then set it up with `tsid install --client`.

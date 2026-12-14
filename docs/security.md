@@ -1,0 +1,55 @@
+# Security model
+
+## What tsid trusts
+
+tsid **trusts the tailnet**. It relies on:
+
+| Assurance | Source |
+|---|---|
+| A connection from a tailnet IP comes from the node that owns it | WireGuard and the netmap |
+| That node's stable ID, owner and tags | LocalAPI `WhoIs` |
+| Which nodes are members and which have expired | LocalAPI and the IPN bus |
+| Who may log in as whom | Tailnet policy: network rules plus the app capability |
+
+Whoever controls the tailnet (its admins, or anyone who can edit the policy or
+add a node) can grant SSH access. Turn on device approval, key expiry and, if
+you want protection from the control plane itself, Tailnet Lock. tsid inherits
+whatever they give you.
+
+## What tsid enforces
+
+- Keys are accepted only over a direct connection from the node that owns
+  them. Nothing is relayed, so a compromised node cannot vouch for another.
+- Each authorized key carries `from=` with its node's tailnet addresses. A
+  copied private key is useless from anywhere else.
+- A server that cannot show a recent heartbeat authorizes nothing.
+- Capability entries with unknown options are ignored.
+- Public keys are parsed strictly: no options or certificates, RSA of at least
+  2048 bits, comments sanitised before they reach `authorized_keys`.
+- The exchange endpoint listens only on tailnet IPs, limits request size and
+  rate, and refuses any source `WhoIs` cannot identify.
+- With `require_proof`, a node must also sign with the private key of each
+  login key it publishes.
+
+## What it does not protect against
+
+- A compromised tailnet admin or policy.
+- Root on a granted client: it can use that client's keys from that client.
+- Root on a server: it controls sshd anyway.
+- Static `authorized_keys` entries, which tsid never touches.
+
+## Privileges
+
+On Linux and FreeBSD the server agent runs as the unprivileged `tsid` user.
+sshd runs `tsid authorized-keys` as the same user; it only reads local state
+and makes no network calls. On SELinux systems, install adds a policy module
+containing a single file context so sshd may read that state.
+
+The install script and the release host are the root of trust for `curl | sh`.
+Releases are signed with keyless cosign and carry build provenance; see
+[verifying a download](../README.md#verifying-a-download).
+
+## Reporting
+
+Please report vulnerabilities privately through GitHub's "Report a
+vulnerability" button on the repository's Security tab.

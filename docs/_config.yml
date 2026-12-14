@@ -1,0 +1,6 @@
+# GitHub Pages: Settings > Pages > deploy from branch main, folder /docs.
+title: tsid
+description: SSH public key distribution over a Tailscale tailnet
+theme: jekyll-theme-minimal
+plugins:
+  - jekyll-relative-links

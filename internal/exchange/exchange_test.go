@@ -1,0 +1,582 @@
+package exchange
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/time/rate"
+
+	"github.com/jhnlsn/tailscale-id/internal/proof"
+	"github.com/jhnlsn/tailscale-id/internal/sshkeys"
+	"github.com/jhnlsn/tailscale-id/internal/store"
+	"github.com/jhnlsn/tailscale-id/internal/tailnet"
+)
+
+func newKey(t testing.TB) sshkeys.Key {
+	t.Helper()
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	pk, _ := ssh.NewPublicKey(pub)
+	k, err := sshkeys.Parse(string(ssh.MarshalAuthorizedKey(pk)), "me@laptop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+var (
+	serverNode = tailnet.Node{StableID: "nSRV", ShortName: "web", DNSName: "web.example.ts.net",
+		IPs:  []netip.Addr{netip.MustParseAddr("100.64.0.1"), netip.MustParseAddr("fd7a:115c:a1e0::1")},
+		Tags: []string{"tag:server"}, Online: true}
+	clientNode = tailnet.Node{StableID: "nCLI", ShortName: "laptop", DNSName: "laptop.example.ts.net",
+		IPs: []netip.Addr{netip.MustParseAddr("100.64.0.2")}, Online: true, UserLogin: "me@example.com"}
+)
+
+const opsCap = `{"users":["ops"]}`
+
+// harness wires a server and a client together over loopback, each with its
+// own fake view of the tailnet.
+type harness struct {
+	t        *testing.T
+	srvTN    *tailnet.Fake // the server's view: client is a peer
+	cliTN    *tailnet.Fake // the client's view: server is a peer
+	srv      *Server
+	cli      *Client
+	hs       *httptest.Server
+	now      time.Time
+	mu       sync.Mutex
+	hostKey  sshkeys.Key
+	loginKey sshkeys.Key
+	events   []GrantEvent
+}
+
+func newHarness(t *testing.T) *harness {
+	h := &harness{t: t, now: time.Now().UTC()}
+	h.hostKey, h.loginKey = newKey(t), newKey(t)
+	h.srvTN = tailnet.NewFake(serverNode)
+	h.srvTN.SetPeer(clientNode)
+	h.srvTN.Alias(netip.MustParseAddr("127.0.0.1"), clientNode.StableID)
+	h.srvTN.SetCaps(clientNode.StableID, opsCap)
+	h.cliTN = tailnet.NewFake(clientNode)
+	h.cliTN.SetPeer(serverNode)
+
+	dir := t.TempDir()
+	h.srv = &Server{
+		TN: h.srvTN, Capability: "example.com/cap/ssh", GrantTTL: time.Hour,
+		StatePath: filepath.Join(dir, "srv", store.GrantsFile),
+		Audit:     store.NewAudit(filepath.Join(dir, "srv", store.AuditFile)),
+		HostKeys:  func() []sshkeys.Key { return []sshkeys.Key{h.hostKey} },
+		OnChange:  func(e GrantEvent) { h.mu.Lock(); h.events = append(h.events, e); h.mu.Unlock() },
+		Now:       h.clock,
+		Rate:      rate.Inf,
+	}
+	os.MkdirAll(filepath.Join(dir, "srv"), 0o755)
+	os.MkdirAll(filepath.Join(dir, "cli"), 0o755)
+	h.hs = httptest.NewServer(h.srv.Handler())
+	t.Cleanup(h.hs.Close)
+	target := h.hs.Listener.Addr().String()
+	h.cli = &Client{
+		TN: h.cliTN, Port: 7843, Targets: []string{"tag:server"}, StateDir: filepath.Join(dir, "cli"),
+		Refresh:   30 * time.Minute,
+		LoginKeys: func() []sshkeys.Key { return []sshkeys.Key{h.loginKey} },
+		Audit:     store.NewAudit(filepath.Join(dir, "cli", store.AuditFile)),
+		Now:       h.clock,
+		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if !strings.HasPrefix(addr, "100.64.0.1:") {
+				return nil, &net.OpError{Op: "dial", Err: os.ErrNotExist}
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, target)
+		},
+	}
+	return h
+}
+
+func (h *harness) clock() time.Time {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.now
+}
+
+func (h *harness) advance(d time.Duration) {
+	h.mu.Lock()
+	h.now = h.now.Add(d)
+	h.mu.Unlock()
+}
+
+func (h *harness) sync(force bool) {
+	h.t.Helper()
+	if err := h.cli.Sync(context.Background(), force); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func TestHappyPath(t *testing.T) {
+	h := newHarness(t)
+	h.sync(false)
+
+	g := h.srv.Grants()
+	ng := g.Nodes[clientNode.StableID]
+	if ng == nil {
+		t.Fatal("server holds no grant")
+	}
+	if _, ok := ng.Users["ops"]; !ok || len(ng.Keys) != 1 || ng.Keys[0].String() != h.loginKey.String() {
+		t.Fatalf("grant %+v", ng)
+	}
+	if !slices.Equal(ng.IPs, clientNode.IPs) {
+		t.Fatalf("grant IPs %v", ng.IPs)
+	}
+
+	hosts := h.cli.Hosts()
+	he := hosts.Hosts[serverNode.StableID]
+	if he == nil || len(he.HostKeys) != 1 || he.HostKeys[0].String() != h.hostKey.String() {
+		t.Fatalf("host entry %+v", he)
+	}
+	if !slices.Contains(he.Names, "web") || !slices.Contains(he.Names, "100.64.0.1") {
+		t.Fatalf("names %v", he.Names)
+	}
+	rc := hosts.Receipts[serverNode.StableID]
+	if rc == nil || rc.Error != "" || !slices.Equal(rc.AcceptedUsers, []string{"ops"}) {
+		t.Fatalf("receipt %+v", rc)
+	}
+	// State files exist on disk with the right modes.
+	if fi, err := os.Stat(h.srv.StatePath); err != nil || fi.Mode().Perm() != 0o640 {
+		t.Fatalf("server state: %v %v", fi, err)
+	}
+	kh, _ := os.ReadFile(filepath.Join(h.cli.StateDir, store.KnownHostsFile))
+	if !strings.Contains(string(kh), h.hostKey.String()) {
+		t.Fatalf("managed known_hosts: %s", kh)
+	}
+	if len(h.events) != 1 || h.events[0].Event != store.EventGrantAdded {
+		t.Fatalf("events %+v", h.events)
+	}
+}
+
+func TestNoCapability(t *testing.T) {
+	h := newHarness(t)
+	h.srvTN.SetCaps(clientNode.StableID)
+	h.sync(false)
+	if len(h.srv.Grants().Nodes) != 0 {
+		t.Fatal("grant without capability")
+	}
+	rc := h.cli.Hosts().Receipts[serverNode.StableID]
+	if rc == nil || len(rc.Rejected) == 0 || !strings.Contains(rc.Rejected[len(rc.Rejected)-1].Reason, "no tsid capability") {
+		t.Fatalf("receipt %+v", rc)
+	}
+	// Host keys are public; the client still learns them.
+	if h.cli.Hosts().Hosts[serverNode.StableID] == nil {
+		t.Fatal("host keys not delivered")
+	}
+}
+
+func TestGrantRemovedAndReadded(t *testing.T) {
+	h := newHarness(t)
+	h.sync(false)
+	h.srvTN.SetCaps(clientNode.StableID) // admin removes the grant
+	if changed, err := h.srv.Recheck(context.Background()); err != nil || !changed {
+		t.Fatalf("recheck changed=%v err=%v", changed, err)
+	}
+	if len(h.srv.Grants().Nodes) != 0 {
+		t.Fatal("grant survived capability removal")
+	}
+	h.srvTN.SetCaps(clientNode.StableID, `{"users":["deploy"],"options":["no-pty"]}`)
+	h.sync(true)
+	ng := h.srv.Grants().Nodes[clientNode.StableID]
+	if ng == nil || ng.Users["deploy"][0] != "no-pty" {
+		t.Fatalf("re-added grant %+v", ng)
+	}
+}
+
+func TestCapabilityNarrowedOnRecheck(t *testing.T) {
+	h := newHarness(t)
+	h.srvTN.SetCaps(clientNode.StableID, `{"users":["ops","deploy"]}`)
+	h.sync(false)
+	h.srvTN.SetCaps(clientNode.StableID, `{"users":["ops"],"options":["no-pty"]}`)
+	h.srv.Recheck(context.Background())
+	ng := h.srv.Grants().Nodes[clientNode.StableID]
+	if _, ok := ng.Users["deploy"]; ok || ng.Users["ops"][0] != "no-pty" {
+		t.Fatalf("grant not narrowed: %+v", ng.Users)
+	}
+}
+
+func TestNodeRemovedAndExpired(t *testing.T) {
+	h := newHarness(t)
+	h.sync(false)
+	h.srvTN.RemovePeer(clientNode.StableID)
+	h.srv.Recheck(context.Background())
+	if len(h.srv.Grants().Nodes) != 0 {
+		t.Fatal("grant survived node removal")
+	}
+
+	h = newHarness(t)
+	h.sync(false)
+	exp := clientNode
+	exp.Expired = true
+	h.srvTN.SetPeer(exp)
+	h.srv.Recheck(context.Background())
+	if len(h.srv.Grants().Nodes) != 0 {
+		t.Fatal("grant survived key expiry")
+	}
+	// And an expired node can't exchange.
+	h.sync(true)
+	if len(h.srv.Grants().Nodes) != 0 {
+		t.Fatal("expired node granted")
+	}
+}
+
+func TestTTL(t *testing.T) {
+	h := newHarness(t)
+	h.sync(false)
+	h.advance(59 * time.Minute)
+	h.srv.Recheck(context.Background())
+	if len(h.srv.Grants().Nodes) != 1 {
+		t.Fatal("grant dropped before TTL")
+	}
+	h.advance(2 * time.Minute)
+	h.srv.Recheck(context.Background())
+	if len(h.srv.Grants().Nodes) != 0 {
+		t.Fatal("grant survived TTL")
+	}
+}
+
+func TestServerRebuiltWithNewHostKeys(t *testing.T) {
+	h := newHarness(t)
+	h.sync(false)
+	h.hostKey = newKey(t)
+	// Rebuilt server: new node key, same stable ID.
+	rebuilt := serverNode
+	rebuilt.NodeKey = "nodekey:new"
+	h.cliTN.SetPeer(rebuilt)
+	h.sync(false)
+	he := h.cli.Hosts().Hosts[serverNode.StableID]
+	if len(he.HostKeys) != 1 || he.HostKeys[0].String() != h.hostKey.String() {
+		t.Fatalf("host keys not replaced: %+v", he)
+	}
+}
+
+func TestServerLeavesClientForgetsHostKeys(t *testing.T) {
+	h := newHarness(t)
+	h.sync(false)
+	h.cliTN.RemovePeer(serverNode.StableID)
+	h.sync(false)
+	if len(h.cli.Hosts().Hosts) != 0 {
+		t.Fatal("host keys kept for departed server")
+	}
+}
+
+func post(t *testing.T, h *harness, body []byte) (*http.Response, ErrorResponse) {
+	t.Helper()
+	res, err := http.Post(h.hs.URL+Path, "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var er ErrorResponse
+	json.NewDecoder(res.Body).Decode(&er)
+	return res, er
+}
+
+func TestNodeIDMismatch(t *testing.T) {
+	h := newHarness(t)
+	body, _ := json.Marshal(Request{Proto: Proto, NodeID: "nOTHER", LoginKeys: []LoginKey{{Key: h.loginKey.String()}}})
+	res, er := post(t, h, body)
+	if res.StatusCode != http.StatusForbidden || !strings.Contains(er.Error, "node_id") {
+		t.Fatalf("status %d %+v", res.StatusCode, er)
+	}
+	if len(h.srv.Grants().Nodes) != 0 {
+		t.Fatal("spoofed node granted")
+	}
+	audit, _ := os.ReadFile(h.srv.Audit.Path())
+	if !strings.Contains(string(audit), `"rejected"`) {
+		t.Fatalf("rejection not audited: %s", audit)
+	}
+}
+
+func TestUnknownSource(t *testing.T) {
+	h := newHarness(t)
+	h.srvTN.RemovePeer(clientNode.StableID)
+	body, _ := json.Marshal(Request{Proto: Proto, NodeID: clientNode.StableID})
+	if res, _ := post(t, h, body); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+}
+
+func TestOversizedAndMalformed(t *testing.T) {
+	h := newHarness(t)
+	big := []byte(`{"proto":1,"node_id":"nCLI","login_keys":[{"key":"` + strings.Repeat("A", MaxRequestBytes) + `"}]}`)
+	if res, _ := post(t, h, big); res.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized: status %d", res.StatusCode)
+	}
+	if res, _ := post(t, h, []byte(`{nope`)); res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("malformed: status %d", res.StatusCode)
+	}
+	body, _ := json.Marshal(Request{Proto: 99, NodeID: clientNode.StableID})
+	res, er := post(t, h, body)
+	if res.StatusCode != http.StatusBadRequest || er.MaxProto != Proto {
+		t.Fatalf("bad proto: %d %+v", res.StatusCode, er)
+	}
+}
+
+func TestRequestFloodIsRateLimited(t *testing.T) {
+	h := newHarness(t)
+	h.srv.Rate, h.srv.Burst = rate.Every(time.Hour), 3
+	body, _ := json.Marshal(Request{Proto: Proto, NodeID: clientNode.StableID})
+	limited := 0
+	for range 20 {
+		if res, _ := post(t, h, body); res.StatusCode == http.StatusTooManyRequests {
+			limited++
+		}
+	}
+	if limited != 17 {
+		t.Fatalf("limited %d of 20", limited)
+	}
+}
+
+func TestBadKeysAndHints(t *testing.T) {
+	h := newHarness(t)
+	var keys []LoginKey
+	keys = append(keys, LoginKey{Key: h.loginKey.String(), UserHint: "root"})
+	keys = append(keys, LoginKey{Key: `command="sh" ` + h.loginKey.String()})
+	keys = append(keys, LoginKey{Key: "ssh-ed25519 AAAA"})
+	for range 20 {
+		keys = append(keys, LoginKey{Key: newKey(t).String()})
+	}
+	body, _ := json.Marshal(Request{Proto: Proto, NodeID: clientNode.StableID, LoginKeys: keys})
+	res, err := http.Post(h.hs.URL+Path, "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := DecodeResponse(res.Body)
+	res.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reasons := ""
+	for _, r := range resp.Receipt.Rejected {
+		reasons += r.Reason + "\n"
+	}
+	for _, want := range []string{`user "root" not granted`, "options", "unparseable", "more than 16"} {
+		if !strings.Contains(reasons, want) {
+			t.Errorf("missing rejection %q in:\n%s", want, reasons)
+		}
+	}
+	if n := len(h.srv.Grants().Nodes[clientNode.StableID].Keys); n != 14 {
+		t.Fatalf("stored %d keys, want 14", n)
+	}
+}
+
+func TestClientRejectsImpostorServer(t *testing.T) {
+	h := newHarness(t)
+	// The server answers with a different node ID than the netmap shows.
+	h.srvTN = tailnet.NewFake(tailnet.Node{StableID: "nIMPOSTOR", IPs: serverNode.IPs})
+	h.srvTN.SetPeer(clientNode)
+	h.srvTN.Alias(netip.MustParseAddr("127.0.0.1"), clientNode.StableID)
+	h.srvTN.SetCaps(clientNode.StableID, opsCap)
+	h.srv.TN = h.srvTN
+	h.sync(false)
+	if len(h.cli.Hosts().Hosts) != 0 {
+		t.Fatal("client accepted host keys from impostor")
+	}
+	if rc := h.cli.Hosts().Receipts[serverNode.StableID]; rc == nil || !strings.Contains(rc.Error, "claims node") {
+		t.Fatalf("receipt %+v", rc)
+	}
+}
+
+func TestBackoffAndTargets(t *testing.T) {
+	h := newHarness(t)
+	other := tailnet.Node{StableID: "nX", ShortName: "x", IPs: []netip.Addr{netip.MustParseAddr("100.64.0.7")}, Tags: []string{"tag:server"}, Online: true}
+	untagged := tailnet.Node{StableID: "nY", ShortName: "y", IPs: []netip.Addr{netip.MustParseAddr("100.64.0.8")}, Online: true}
+	h.cliTN.SetPeer(other)
+	h.cliTN.SetPeer(untagged)
+	h.sync(false)
+	rcs := h.cli.Hosts().Receipts
+	if rcs["nX"] == nil || rcs["nX"].Error == "" {
+		t.Fatal("expected failure receipt for unreachable peer")
+	}
+	if rcs["nY"] != nil {
+		t.Fatal("untagged peer contacted")
+	}
+	first := rcs["nX"].Time
+	h.advance(10 * time.Second)
+	h.sync(false)
+	if !h.cli.Hosts().Receipts["nX"].Time.Equal(first) {
+		t.Fatal("failing peer retried before backoff elapsed")
+	}
+	h.advance(25 * time.Second)
+	h.sync(false)
+	if h.cli.Hosts().Receipts["nX"].Time.Equal(first) {
+		t.Fatal("failing peer not retried after backoff")
+	}
+	if backoff(1) != 30*time.Second || backoff(3) != 2*time.Minute || backoff(50) != 5*time.Minute {
+		t.Fatal("backoff schedule")
+	}
+}
+
+func TestRefreshKeepsGrantAlive(t *testing.T) {
+	h := newHarness(t)
+	h.sync(false)
+	exp1 := h.srv.Grants().Nodes[clientNode.StableID].Expires
+	h.advance(31 * time.Minute)
+	h.sync(false)
+	exp2 := h.srv.Grants().Nodes[clientNode.StableID].Expires
+	if !exp2.After(exp1) {
+		t.Fatal("refresh did not extend the grant")
+	}
+	// Login key change triggers an immediate exchange.
+	h.loginKey = newKey(t)
+	h.advance(time.Second)
+	h.sync(false)
+	if h.srv.Grants().Nodes[clientNode.StableID].Keys[0].String() != h.loginKey.String() {
+		t.Fatal("new login key not pushed")
+	}
+}
+
+func FuzzDecodeRequest(f *testing.F) {
+	f.Add([]byte(`{"proto":1,"node_id":"n1","login_keys":[{"key":"ssh-ed25519 AAAA"}]}`))
+	f.Add([]byte(`{}`))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		req, err := DecodeRequest(bytes.NewReader(b))
+		if err == nil && (req.NodeID == "" || len(req.NodeID) > 128) {
+			t.Fatal("invalid request accepted")
+		}
+	})
+}
+
+func FuzzDecodeResponse(f *testing.F) {
+	f.Add([]byte(`{"proto":1,"node_id":"n1","host_keys":["ssh-ed25519 AAAA"]}`))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		DecodeResponse(bytes.NewReader(b))
+	})
+}
+
+func TestRequireProof(t *testing.T) {
+	h := newHarness(t)
+	h.srv.RequireProof = true
+	h.sync(false)
+	if len(h.srv.Grants().Nodes) != 0 {
+		t.Fatal("granted without proof")
+	}
+	rc := h.cli.Hosts().Receipts[serverNode.StableID]
+	if rc == nil || !strings.Contains(fmt.Sprint(rc.Rejected), "prove_keys") {
+		t.Fatalf("receipt %+v", rc)
+	}
+
+	// With the private key, the same key is accepted.
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := sshkeys.Parse(string(ssh.MarshalAuthorizedKey(signer.PublicKey())), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.loginKey = k
+	h.cli.Signer = func(sshkeys.Key) (ssh.Signer, func(), error) { return signer, func() {}, nil }
+	h.sync(true)
+	if len(h.srv.Grants().Nodes) != 1 {
+		t.Fatalf("proven key rejected: %+v", h.cli.Hosts().Receipts[serverNode.StableID])
+	}
+}
+
+// A proof that doesn't verify is rejected even when proofs are optional.
+func TestBadProofRejected(t *testing.T) {
+	h := newHarness(t)
+	body, _ := json.Marshal(Request{Proto: Proto, NodeID: clientNode.StableID,
+		LoginKeys: []LoginKey{{Key: h.loginKey.String(), Proof: &proof.Proof{Time: h.clock().Unix(), Signature: "AAAA"}}}})
+	post(t, h, body)
+	if len(h.srv.Grants().Nodes) != 0 {
+		t.Fatal("bad proof accepted")
+	}
+}
+
+// While tailscaled is stopped, WhoIs finds nobody; grants must survive that.
+func TestRecheckKeepsGrantsWhileTailscaleStopped(t *testing.T) {
+	h := newHarness(t)
+	h.sync(false)
+	h.srvTN.RemovePeer(clientNode.StableID)
+	h.srvTN.SetBackendState("Starting")
+	h.srv.Recheck(context.Background())
+	if len(h.srv.Grants().Nodes) != 1 {
+		t.Fatal("grant dropped while tailscaled was not running")
+	}
+	h.advance(2 * time.Hour)
+	h.srv.Recheck(context.Background())
+	if len(h.srv.Grants().Nodes) != 0 {
+		t.Fatal("TTL not enforced while tailscaled was not running")
+	}
+}
+
+// A node that asked before the policy allowed it is granted as soon as the
+// policy changes, without another exchange.
+func TestPendingNodeGrantedOnPolicyChange(t *testing.T) {
+	h := newHarness(t)
+	h.srvTN.SetCaps(clientNode.StableID)
+	h.sync(false)
+	g := h.srv.Grants()
+	if len(g.Nodes) != 0 || len(g.Pending) != 1 {
+		t.Fatalf("nodes=%d pending=%d", len(g.Nodes), len(g.Pending))
+	}
+	h.srvTN.SetCaps(clientNode.StableID, opsCap)
+	h.srv.Recheck(context.Background())
+	g = h.srv.Grants()
+	if len(g.Nodes) != 1 || len(g.Pending) != 0 || len(g.Nodes[clientNode.StableID].Keys) != 1 {
+		t.Fatalf("not promoted: nodes=%d pending=%d", len(g.Nodes), len(g.Pending))
+	}
+	// Removal parks it again; removing the node forgets it.
+	h.srvTN.SetCaps(clientNode.StableID)
+	h.srv.Recheck(context.Background())
+	if g = h.srv.Grants(); len(g.Nodes) != 0 || len(g.Pending) != 1 {
+		t.Fatal("not parked")
+	}
+	h.srvTN.RemovePeer(clientNode.StableID)
+	h.srv.Recheck(context.Background())
+	if g = h.srv.Grants(); len(g.Pending) != 0 {
+		t.Fatal("pending entry survived node removal")
+	}
+}
+
+func TestPendingExpires(t *testing.T) {
+	h := newHarness(t)
+	h.srvTN.SetCaps(clientNode.StableID)
+	h.sync(false)
+	h.advance(2 * time.Hour)
+	h.srvTN.SetCaps(clientNode.StableID, opsCap)
+	h.srv.Recheck(context.Background())
+	if g := h.srv.Grants(); len(g.Nodes) != 0 || len(g.Pending) != 0 {
+		t.Fatal("stale pending keys were activated")
+	}
+}
+
+// Logging in again must not leave the client waiting out an old backoff.
+func TestNewSelfIdentityResetsBackoff(t *testing.T) {
+	h := newHarness(t)
+	h.cli.Dial = func(context.Context, string, string) (net.Conn, error) {
+		return nil, &net.OpError{Op: "dial", Err: os.ErrNotExist}
+	}
+	h.sync(false)
+	h.sync(false)
+	first := h.cli.Hosts().Receipts[serverNode.StableID].Time
+	h.advance(time.Second)
+	self := clientNode
+	self.NodeKey = "nodekey:relogin"
+	h.cliTN.SetSelf(self)
+	h.sync(false)
+	if h.cli.Hosts().Receipts[serverNode.StableID].Time.Equal(first) {
+		t.Fatal("no immediate retry after the local identity changed")
+	}
+}

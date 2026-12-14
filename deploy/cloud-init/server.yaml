@@ -1,0 +1,18 @@
+#cloud-config
+# A new server that joins the tailnet and accepts SSH keys from it.
+# Replace TSKEY with a pre-authorized, tagged auth key. User data can be read
+# from the instance's metadata service, so use a single-use key.
+users:
+  - default
+  - name: deploy
+    shell: /bin/sh
+    lock_passwd: true
+
+packages:
+  - openssh-server
+  - curl
+
+runcmd:
+  - curl -fsSL https://tailscale.com/install.sh | sh
+  - tailscale up --authkey=TSKEY --advertise-tags=tag:server
+  - curl -fsSL https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh | sh -s -- --server

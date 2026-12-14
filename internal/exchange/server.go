@@ -1,0 +1,671 @@
+package exchange
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/time/rate"
+
+	"github.com/jhnlsn/tailscale-id/internal/policy"
+	"github.com/jhnlsn/tailscale-id/internal/proof"
+	"github.com/jhnlsn/tailscale-id/internal/sshkeys"
+	"github.com/jhnlsn/tailscale-id/internal/store"
+	"github.com/jhnlsn/tailscale-id/internal/tailnet"
+)
+
+// GrantEvent is passed to the change hook when a grant is added, changed or
+// dropped.
+type GrantEvent struct {
+	Event  string // store.EventGrant*
+	Node   string
+	Name   string
+	Users  policy.Grant
+	Keys   []string
+	Reason string
+}
+
+// Server holds the grants this node has accepted and answers exchanges.
+type Server struct {
+	TN         tailnet.Client
+	Capability string
+	GrantTTL   time.Duration
+	StatePath  string
+	// StateMode is the state file's permission bits (default 0640). macOS
+	// uses 0644 because sshd runs the command as nobody there.
+	StateMode os.FileMode
+	// RequireProof rejects login keys without a valid proof of possession.
+	RequireProof bool
+	Shadow       bool
+	Audit        *store.Audit
+	Log          *slog.Logger
+	// HostKeys returns this node's host public keys.
+	HostKeys func() []sshkeys.Key
+	// OnChange, if set, is called (synchronously) after a grant changes.
+	OnChange func(GrantEvent)
+	// Now is the clock; nil means time.Now.
+	Now func() time.Time
+	// Rate limits exchanges per source address.
+	Rate  rate.Limit
+	Burst int
+
+	mu     sync.Mutex
+	grants *store.Grants
+
+	limMu    sync.Mutex
+	limiters map[string]*limiterEntry
+
+	Stats Stats
+}
+
+type limiterEntry struct {
+	lim  *rate.Limiter
+	seen time.Time
+}
+
+// Stats are counters exported as metrics.
+type Stats struct {
+	mu         sync.Mutex
+	Exchanges  int64
+	Rejections map[string]int64
+}
+
+func (s *Stats) reject(reason string) {
+	// Keep metric label cardinality bounded: drop details after ':' or digits.
+	if i := strings.IndexAny(reason, ":0123456789"); i > 0 {
+		reason = strings.TrimSpace(reason[:i])
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Rejections == nil {
+		s.Rejections = map[string]int64{}
+	}
+	s.Rejections[reason]++
+}
+
+func (s *Stats) exchange() {
+	s.mu.Lock()
+	s.Exchanges++
+	s.mu.Unlock()
+}
+
+// Snapshot returns a copy of the counters.
+func (s *Stats) Snapshot() (int64, map[string]int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := map[string]int64{}
+	for k, v := range s.Rejections {
+		m[k] = v
+	}
+	return s.Exchanges, m
+}
+
+func (s *Server) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+func (s *Server) log() *slog.Logger {
+	if s.Log != nil {
+		return s.Log
+	}
+	return slog.Default()
+}
+
+// Load reads existing grants from disk.
+func (s *Server) Load() error {
+	g, err := store.LoadGrants(s.StatePath)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.grants = g
+	s.mu.Unlock()
+	return nil
+}
+
+// Grants returns a deep-enough copy of the current grants for read-only use.
+func (s *Server) Grants() *store.Grants {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensure()
+	data, _ := json.Marshal(s.grants)
+	var cp store.Grants
+	_ = json.Unmarshal(data, &cp)
+	return &cp
+}
+
+// audit records a decision. A failure is logged: auditing must not block
+// access decisions.
+func (s *Server) audit(r store.AuditRecord) {
+	if err := s.Audit.Write(r); err != nil {
+		s.log().Warn("audit write failed", "err", err)
+	}
+}
+
+func (s *Server) ensure() {
+	if s.grants == nil {
+		s.grants = &store.Grants{Schema: store.SchemaVersion, Nodes: map[string]*store.NodeGrant{}}
+	}
+	if s.grants.Pending == nil {
+		s.grants.Pending = map[string]*store.NodeGrant{}
+	}
+}
+
+// persistLocked writes the grants with a fresh heartbeat. s.mu must be held.
+func (s *Server) persistLocked() error {
+	s.ensure()
+	s.grants.Schema = store.SchemaVersion
+	s.grants.Heartbeat = s.now().UTC()
+	s.grants.Shadow = s.Shadow
+	mode := s.StateMode
+	if mode == 0 {
+		mode = 0o640
+	}
+	return store.WriteJSON(s.StatePath, s.grants, mode)
+}
+
+// Heartbeat rewrites the state file with a fresh heartbeat. readers of the
+// state (tsid authorized-keys) refuse stale state, so this must run well
+// within heartbeat_max_age.
+func (s *Server) Heartbeat() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.persistLocked()
+}
+
+// allow applies the per-node rate limit. key is the node's stable ID, or the
+// source address before the node is known. With tailscaled in userspace
+// networking mode every connection arrives from loopback, so limiting by
+// node rather than address keeps nodes from starving each other.
+func (s *Server) allow(key string) bool {
+	r, b := s.Rate, s.Burst
+	if r == 0 {
+		r = rate.Every(2 * time.Second)
+	}
+	if b == 0 {
+		b = 10
+	}
+	if key == "*" {
+		r, b = 50, 200
+	}
+	s.limMu.Lock()
+	defer s.limMu.Unlock()
+	if s.limiters == nil {
+		s.limiters = map[string]*limiterEntry{}
+	}
+	now := s.now()
+	if len(s.limiters) > 4096 {
+		for k, v := range s.limiters {
+			if now.Sub(v.seen) > 10*time.Minute {
+				delete(s.limiters, k)
+			}
+		}
+	}
+	e := s.limiters[key]
+	if e == nil {
+		e = &limiterEntry{lim: rate.NewLimiter(r, b)}
+		s.limiters[key] = e
+	}
+	e.seen = now
+	return e.lim.Allow()
+}
+
+// Handler returns the HTTP handler for the exchange endpoint.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST "+Path, s.serveExchange)
+	return mux
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (s *Server) fail(w http.ResponseWriter, code int, reason string, rec store.AuditRecord) {
+	s.Stats.reject(reason)
+	rec.Event = store.EventRejected
+	if rec.Reason == "" {
+		rec.Reason = reason
+	}
+	s.audit(rec)
+	s.log().Info("exchange rejected", "reason", rec.Reason, "node", rec.Node, "remote", remoteOf(rec))
+	writeJSON(w, code, ErrorResponse{Error: reason, MinProto: MinProto, MaxProto: Proto})
+}
+
+func remoteOf(r store.AuditRecord) string {
+	if r.Evidence != nil {
+		return r.Evidence.RemoteAddr
+	}
+	return ""
+}
+
+func evidence(remote string, who *tailnet.WhoIs) *store.Evidence {
+	e := &store.Evidence{RemoteAddr: remote}
+	if who != nil {
+		e.StableID = who.Node.StableID
+		e.NodeKey = who.Node.NodeKey
+		e.UserLogin = who.Node.UserLogin
+		e.Tags = who.Node.Tags
+		e.Expired = who.Node.Expired
+		for _, c := range who.Caps {
+			e.CapValues = append(e.CapValues, string(c))
+		}
+	}
+	return e
+}
+
+func (s *Server) serveExchange(w http.ResponseWriter, r *http.Request) {
+	if _, err := netip.ParseAddrPort(r.RemoteAddr); err != nil {
+		s.fail(w, http.StatusForbidden, "unidentifiable source", store.AuditRecord{Evidence: &store.Evidence{RemoteAddr: r.RemoteAddr}})
+		return
+	}
+	// Before the source is known: limit each source address (except
+	// loopback, which tailscaled in userspace mode uses for everyone), then
+	// apply a global limit that protects the LocalAPI. The per-node limit
+	// below is the one well-behaved peers meet.
+	if ap, err := netip.ParseAddrPort(r.RemoteAddr); err == nil && !ap.Addr().Unmap().IsLoopback() && !s.allow("ip:"+ap.Addr().Unmap().String()) {
+		s.Stats.reject("rate limited")
+		writeJSON(w, http.StatusTooManyRequests, ErrorResponse{Error: "rate limited"})
+		return
+	}
+	if !s.allow("*") {
+		s.Stats.reject("rate limited")
+		writeJSON(w, http.StatusTooManyRequests, ErrorResponse{Error: "rate limited"})
+		return
+	}
+	who, err := s.TN.WhoIs(r.Context(), r.RemoteAddr, s.Capability)
+	if err != nil {
+		reason := "source is not a tailnet node"
+		if !errors.Is(err, tailnet.ErrNotFound) {
+			reason = "cannot identify source"
+			s.log().Warn("whois failed", "remote", r.RemoteAddr, "err", err)
+		}
+		s.fail(w, http.StatusForbidden, reason, store.AuditRecord{Evidence: evidence(r.RemoteAddr, nil)})
+		return
+	}
+	if !s.allow("node:" + who.Node.StableID) {
+		s.Stats.reject("rate limited")
+		writeJSON(w, http.StatusTooManyRequests, ErrorResponse{Error: "rate limited"})
+		return
+	}
+	ev := evidence(r.RemoteAddr, who)
+	base := store.AuditRecord{Node: who.Node.StableID, Name: who.Node.ShortName, Evidence: ev}
+
+	r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBytes)
+	req, err := DecodeRequest(r.Body)
+	if err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			s.fail(w, http.StatusRequestEntityTooLarge, "request too large", base)
+			return
+		}
+		s.fail(w, http.StatusBadRequest, "bad request: "+err.Error(), base)
+		return
+	}
+	if !ProtoSupported(req.Proto) {
+		s.fail(w, http.StatusBadRequest, fmt.Sprintf("unsupported protocol version %d", req.Proto), base)
+		return
+	}
+	if req.NodeID != who.Node.StableID {
+		base.Reason = fmt.Sprintf("node_id %q does not match WhoIs %q", req.NodeID, who.Node.StableID)
+		s.fail(w, http.StatusForbidden, "node_id does not match the connecting node", base)
+		return
+	}
+	if who.Node.Expired {
+		s.fail(w, http.StatusForbidden, "node key expired", base)
+		return
+	}
+	s.Stats.exchange()
+
+	resp := s.apply(who, req, ev)
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// apply evaluates one exchange and updates the stored grant.
+func (s *Server) apply(who *tailnet.WhoIs, req *Request, ev *store.Evidence) *Response {
+	now := s.now().UTC()
+	rc := Receipt{AcceptedUsers: []string{}, AcceptedKeys: []string{}, Shadow: s.Shadow}
+
+	serverID := selfID(s.TN)
+	grant, problems := policy.Evaluate(who.Caps)
+	for _, p := range problems {
+		rc.Rejected = append(rc.Rejected, Rejection{Reason: p.String()})
+	}
+
+	var keys []sshkeys.Key
+	seen := map[string]bool{}
+	for i, lk := range req.LoginKeys {
+		if i >= sshkeys.MaxKeys {
+			rc.Rejected = append(rc.Rejected, Rejection{Reason: fmt.Sprintf("more than %d keys; the rest were ignored", sshkeys.MaxKeys)})
+			break
+		}
+		k, err := sshkeys.Parse(lk.Key, lk.Comment)
+		if err != nil {
+			rc.Rejected = append(rc.Rejected, Rejection{Key: shortKey(lk.Key), Reason: err.Error()})
+			continue
+		}
+		if seen[k.String()] {
+			continue
+		}
+		if s.RequireProof || lk.Proof != nil {
+			if err := proof.Verify(lk.Proof, req.NodeID, serverID, k, now); err != nil {
+				reason := err.Error()
+				if lk.Proof == nil {
+					reason = "server requires proof of possession; set prove_keys = true on the client"
+				}
+				rc.Rejected = append(rc.Rejected, Rejection{Key: k.Fingerprint(), Reason: reason})
+				continue
+			}
+		}
+		seen[k.String()] = true
+		keys = append(keys, k)
+		if lk.UserHint != "" {
+			if _, ok := grant[lk.UserHint]; !ok {
+				rc.Rejected = append(rc.Rejected, Rejection{Key: k.Fingerprint(), Reason: fmt.Sprintf("user %q not granted", lk.UserHint)})
+			}
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i].String() < keys[j].String() })
+
+	var dropReason string
+	switch {
+	case len(who.Caps) == 0:
+		dropReason = "no tsid capability for this source"
+	case len(grant) == 0:
+		dropReason = "capability grants no usable users"
+	case len(keys) == 0:
+		dropReason = "no valid login keys presented"
+	}
+
+	s.mu.Lock()
+	s.ensure()
+	prev := s.grants.Nodes[who.Node.StableID]
+	var event GrantEvent
+	delete(s.grants.Pending, who.Node.StableID)
+	if dropReason != "" {
+		rc.Rejected = append(rc.Rejected, Rejection{Reason: dropReason})
+		if len(grant) == 0 && len(keys) > 0 {
+			s.grants.Pending[who.Node.StableID] = &store.NodeGrant{
+				StableID: who.Node.StableID, Name: who.Node.ShortName, UserLogin: who.Node.UserLogin,
+				IPs: append([]netip.Addr(nil), who.Node.IPs...), Users: policy.Grant{}, Keys: keys,
+				FirstSeen: now, Refreshed: now, Rechecked: now, Expires: now.Add(s.GrantTTL),
+			}
+		}
+		if prev != nil {
+			delete(s.grants.Nodes, who.Node.StableID)
+			event = GrantEvent{Event: store.EventGrantDropped, Node: prev.StableID, Name: prev.Name, Reason: dropReason}
+		}
+	} else {
+		ng := &store.NodeGrant{
+			StableID:  who.Node.StableID,
+			Name:      who.Node.ShortName,
+			UserLogin: who.Node.UserLogin,
+			IPs:       append([]netip.Addr(nil), who.Node.IPs...),
+			Users:     grant,
+			Keys:      keys,
+			FirstSeen: now,
+			Refreshed: now,
+			Rechecked: now,
+			Expires:   now.Add(s.GrantTTL),
+		}
+		for _, p := range problems {
+			ng.Problems = append(ng.Problems, p.String())
+		}
+		kind := store.EventGrantAdded
+		if prev != nil {
+			ng.FirstSeen = prev.FirstSeen
+			kind = store.EventGrantRefreshed
+			if !prev.Users.Equal(grant) || !slices.Equal(fps(prev.Keys), fps(keys)) || !slices.Equal(prev.IPs, ng.IPs) {
+				kind = store.EventGrantChanged
+			}
+		}
+		s.grants.Nodes[ng.StableID] = ng
+		event = GrantEvent{Event: kind, Node: ng.StableID, Name: ng.Name, Users: grant, Keys: fps(keys)}
+		rc.AcceptedUsers = grant.Users()
+		rc.AcceptedKeys = fps(keys)
+		rc.ExpiresIn = int64(s.GrantTTL / time.Second)
+	}
+	if err := s.persistLocked(); err != nil {
+		s.log().Error("writing state failed", "err", err)
+	}
+	s.mu.Unlock()
+
+	if event.Event != "" {
+		s.audit(store.AuditRecord{Event: event.Event, Node: event.Node, Name: event.Name,
+			Users: event.Users, Keys: event.Keys, Reason: event.Reason, Evidence: ev})
+		if event.Event != store.EventGrantRefreshed {
+			s.log().Info("grant "+event.Event, "node", event.Node, "name", event.Name, "users", event.Users.Users(), "reason", event.Reason)
+			if s.OnChange != nil {
+				s.OnChange(event)
+			}
+		}
+	} else if dropReason != "" {
+		s.audit(store.AuditRecord{Event: store.EventRejected, Node: who.Node.StableID, Name: who.Node.ShortName, Reason: dropReason, Evidence: ev})
+		s.Stats.reject(dropReason)
+	}
+
+	var hk []string
+	if s.HostKeys != nil {
+		for _, k := range s.HostKeys() {
+			hk = append(hk, k.String())
+		}
+	}
+	var names []string
+	if st, err := s.TN.Status(context.Background()); err == nil {
+		names = st.Self.Names()
+	}
+	return &Response{Proto: Proto, NodeID: serverID, HostKeys: hk, Names: names, Receipt: rc}
+}
+
+func selfID(tn tailnet.Client) string {
+	st, err := tn.Status(context.Background())
+	if err != nil {
+		return ""
+	}
+	return st.Self.StableID
+}
+
+func fps(keys []sshkeys.Key) []string {
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k.Fingerprint())
+	}
+	return out
+}
+
+func shortKey(s string) string {
+	if len(s) > 40 {
+		return s[:40] + "…"
+	}
+	return s
+}
+
+// Recheck re-runs WhoIs for every stored node. Grants whose node left the
+// tailnet or expired are dropped, grants that lost the capability are moved
+// to Pending, pending nodes that gained it are granted, and anything past
+// its TTL is forgotten. It reports whether anything changed.
+func (s *Server) Recheck(ctx context.Context) (bool, error) {
+	now := s.now().UTC()
+	// While tailscaled is stopped or still starting, WhoIs finds nobody.
+	// That says nothing about who is on the tailnet, so keep grants (the TTL
+	// still bounds them) instead of dropping every one.
+	netmapUsable := true
+	if st, err := s.TN.Status(ctx); err != nil || !st.Running() {
+		netmapUsable = false
+	}
+
+	s.mu.Lock()
+	s.ensure()
+	var snap []store.NodeGrant
+	for _, ng := range s.grants.Nodes {
+		snap = append(snap, *ng)
+	}
+	for _, ng := range s.grants.Pending {
+		snap = append(snap, *ng)
+	}
+	s.mu.Unlock()
+	sort.Slice(snap, func(i, j int) bool { return snap[i].StableID < snap[j].StableID })
+
+	results := make([]recheck, 0, len(snap))
+	var firstErr error
+	for _, ng := range snap {
+		r := recheck{before: ng}
+		switch {
+		case now.After(ng.Expires):
+			r.drop = "grant TTL expired without a refresh"
+		case !netmapUsable:
+			continue
+		case len(ng.IPs) == 0:
+			r.drop = "no tailnet addresses"
+		default:
+			who, err := s.TN.WhoIs(ctx, ng.IPs[0].String(), s.Capability)
+			if errors.Is(err, tailnet.ErrNotFound) {
+				r.drop = "node left the tailnet"
+				break
+			}
+			if err != nil {
+				// Can't tell; keep the grant. The TTL bounds how long this lasts.
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			r.ev = evidence(ng.IPs[0].String(), who)
+			switch {
+			case who.Node.StableID != ng.StableID:
+				r.drop = "address now belongs to another node"
+			case who.Node.Expired:
+				r.drop = "node key expired"
+			default:
+				r.users, _ = policy.Evaluate(who.Caps)
+				r.ips = append([]netip.Addr(nil), who.Node.IPs...)
+			}
+		}
+		results = append(results, r)
+	}
+
+	s.mu.Lock()
+	changed := false
+	var events []GrantEvent
+	var audits []store.AuditRecord
+	for _, r := range results {
+		e, ch := s.applyRecheckLocked(r, now)
+		changed = changed || ch
+		if e.Event != "" {
+			events = append(events, e)
+			audits = append(audits, store.AuditRecord{Event: e.Event, Node: e.Node, Name: e.Name,
+				Users: e.Users, Reason: e.Reason, Evidence: r.ev})
+		}
+	}
+	if changed {
+		if err := s.persistLocked(); err != nil {
+			s.log().Error("writing state failed", "err", err)
+		}
+	}
+	s.mu.Unlock()
+
+	for _, a := range audits {
+		s.audit(a)
+	}
+	for _, e := range events {
+		s.log().Info("grant "+e.Event, "node", e.Node, "name", e.Name, "users", e.Users.Users(), "reason", e.Reason)
+		if s.OnChange != nil {
+			s.OnChange(e)
+		}
+	}
+	return changed, firstErr
+}
+
+// recheck is what one WhoIs re-check found.
+type recheck struct {
+	before store.NodeGrant
+	drop   string // non-empty: forget the node
+	users  policy.Grant
+	ips    []netip.Addr
+	ev     *store.Evidence
+}
+
+// applyRecheckLocked applies one result unless an exchange replaced the
+// entry while WhoIs was running. s.mu must be held.
+func (s *Server) applyRecheckLocked(r recheck, now time.Time) (GrantEvent, bool) {
+	id := r.before.StableID
+	cur, granted := s.grants.Nodes[id]
+	if !granted {
+		cur = s.grants.Pending[id]
+	}
+	if cur == nil || !cur.Refreshed.Equal(r.before.Refreshed) {
+		return GrantEvent{}, false
+	}
+	event := GrantEvent{Node: id, Name: cur.Name, Keys: fps(cur.Keys)}
+
+	if r.drop != "" {
+		delete(s.grants.Nodes, id)
+		delete(s.grants.Pending, id)
+		if !granted {
+			return GrantEvent{}, true
+		}
+		event.Event, event.Reason = store.EventGrantDropped, r.drop
+		return event, true
+	}
+
+	ipsChanged := !slices.Equal(cur.IPs, r.ips)
+	usersChanged := !cur.Users.Equal(r.users)
+	cur.IPs, cur.Rechecked = r.ips, now
+	switch {
+	case granted && len(r.users) == 0:
+		delete(s.grants.Nodes, id)
+		cur.Users = policy.Grant{}
+		s.grants.Pending[id] = cur
+		event.Event, event.Reason = store.EventGrantDropped, "capability removed"
+	case !granted && len(r.users) > 0:
+		delete(s.grants.Pending, id)
+		cur.Users = r.users
+		s.grants.Nodes[id] = cur
+		event.Event, event.Users, event.Reason = store.EventGrantAdded, r.users, "policy now grants access"
+	case granted && (usersChanged || ipsChanged):
+		cur.Users = r.users
+		event.Event, event.Users, event.Reason = store.EventGrantChanged, r.users, "policy or addresses changed"
+	default:
+		return GrantEvent{}, ipsChanged
+	}
+	return event, true
+}
+
+// Serve runs an HTTP server for the exchange endpoint on ln until ctx ends.
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	hs := &http.Server{
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       30 * time.Second,
+		MaxHeaderBytes:    8 << 10,
+	}
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = hs.Shutdown(sctx)
+	}()
+	err := hs.Serve(ln)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}

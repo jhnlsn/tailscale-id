@@ -1,0 +1,123 @@
+name: installer
+
+on:
+  pull_request:
+    paths:
+      - "scripts/**"
+      - "packaging/**"
+      - "test/installer/**"
+      - "internal/install/**"
+      - "internal/service/**"
+      - "internal/sshd/**"
+      - "internal/sshclient/**"
+      - "internal/sys/**"
+      - ".goreleaser.yaml"
+      - ".github/workflows/installer.yml"
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.6
+          args: release --snapshot --clean --skip=sign,publish
+      - run: sh test/installer/artifacts.sh art amd64
+      - run: cp dist/tsid_0.0.0-test_linux_amd64.deb art/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-art
+          path: art
+
+  # Each distribution's userland, without an init system.
+  containers:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - debian:12
+          - ubuntu:22.04
+          - ubuntu:24.04
+          - fedora:42
+          - rockylinux:9
+          - alpine:3.22
+          - archlinux:latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer-art
+          path: art
+      - name: install on ${{ matrix.image }}
+        env:
+          IMAGE: ${{ matrix.image }}
+        # Artifacts lose their execute bits.
+        run: |
+          chmod +x art/headscale art/tailscale art/tailscaled
+          docker run --rm -v "$PWD/art:/art:ro" "$IMAGE" sh /art/container.sh
+
+  # A booted systemd machine: the runner itself, which is thrown away.
+  systemd:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer-art
+          path: art
+      - name: prepare the runner
+        # sshd refuses an AuthorizedKeysCommand under a directory others can
+        # write to, and runner images loosen /usr/local.
+        run: |
+          sudo chown root:root /usr/local /usr/local/bin
+          sudo chmod 0755 /usr/local /usr/local/bin
+          sudo systemctl start ssh
+          chmod +x art/headscale art/tailscale art/tailscaled
+      - name: system test
+        run: sudo TSID_DISPOSABLE=1 sh art/system.sh art
+
+  # The .deb installs, configures and removes cleanly.
+  package:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer-art
+          path: art
+      - run: |
+          sudo dpkg -i art/tsid_0.0.0-test_linux_amd64.deb
+          /usr/local/bin/tsid version
+          sudo dpkg -r tsid
+          test ! -e /usr/local/bin/tsid
+
+  # Without a tailnet, macOS gets a smoke test only.
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh scripts/install.sh --dry-run --client --version v0.0.0
+      - run: sudo sh scripts/install.sh --dry-run --server --version v0.0.0

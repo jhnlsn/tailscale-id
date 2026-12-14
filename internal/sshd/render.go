@@ -1,0 +1,81 @@
+// Package sshd renders authorized_keys output for sshd's
+// AuthorizedKeysCommand and manages the sshd configuration drop-in.
+package sshd
+
+import (
+	"fmt"
+	"io"
+	"net/netip"
+	"strings"
+	"time"
+
+	"github.com/jhnlsn/tailscale-id/internal/store"
+)
+
+// AuthorizedKeys writes one authorized_keys line per key granted to user.
+// It returns the number of lines written. If the state's heartbeat is older
+// than maxAge it writes nothing and returns an error describing why, so
+// sshd falls back to static keys only (fail closed).
+//
+// extraSources are added to every from= restriction (see
+// config.ExtraSourceAddrs).
+func AuthorizedKeys(w io.Writer, g *store.Grants, user string, now time.Time, maxAge time.Duration, extraSources ...string) (int, error) {
+	if !store.Fresh(g.Heartbeat, now, maxAge) {
+		return 0, fmt.Errorf("tsid state is stale (heartbeat %s); refusing to authorize any key", describeAge(g.Heartbeat, now))
+	}
+	n := 0
+	for _, ng := range g.SortedNodes() {
+		opts, ok := ng.Users[user]
+		if !ok || len(ng.IPs) == 0 {
+			continue
+		}
+		if !ng.Expires.IsZero() && now.After(ng.Expires) {
+			continue
+		}
+		prefix := Options(ng.IPs, opts, extraSources...)
+		for _, k := range ng.Keys {
+			fmt.Fprintf(w, "%s %s %s\n", prefix, k.String(), Comment(ng))
+			n++
+		}
+	}
+	return n, nil
+}
+
+// Options builds the authorized_keys option string: from= limited to the
+// node's tailnet IPs (plus extraSources), followed by the granted options.
+func Options(ips []netip.Addr, opts []string, extraSources ...string) string {
+	var addrs []string
+	for _, ip := range ips {
+		addrs = append(addrs, ip.String())
+	}
+	addrs = append(addrs, extraSources...)
+	parts := []string{`from="` + strings.Join(addrs, ",") + `"`}
+	parts = append(parts, opts...)
+	return strings.Join(parts, ",")
+}
+
+// Comment is the trailing comment identifying the node a key came from.
+func Comment(ng *store.NodeGrant) string {
+	name := ng.Name
+	if name == "" {
+		name = "unknown"
+	}
+	return "tsid:" + sanitize(name) + ":" + sanitize(ng.StableID)
+}
+
+func sanitize(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '.', r == '_':
+			return r
+		}
+		return '_'
+	}, s)
+}
+
+func describeAge(hb, now time.Time) string {
+	if hb.IsZero() {
+		return "missing"
+	}
+	return now.Sub(hb).Round(time.Second).String() + " old"
+}

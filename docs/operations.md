@@ -1,0 +1,55 @@
+# Operations and troubleshooting
+
+Start with `tsid doctor`, then `tsid status` on the client and `tsid why` on
+the server.
+
+## Behaviour under failure
+
+| Situation | What happens |
+|---|---|
+| Agent stopped on a server | Keys keep working until the heartbeat is 10 minutes old, then none are authorized. Static keys still work. |
+| `tailscaled` stopped on a server | Existing grants are kept until their TTL. |
+| Control plane unreachable | Grants hold until their TTL (24h). |
+| Grant removed or reduced in the policy | Applied within seconds. |
+| Node removed or key expired | Its grants are dropped within seconds. |
+| Server rebuilt with new host keys | Its next exchange carries them; clients replace the old ones. |
+
+## Common problems
+
+**`Permission denied (publickey)`**
+On the client, `tsid status` shows each server's receipt: which users were
+accepted and why anything was rejected.
+
+- *no tsid capability for this source*: no grant in the policy matches, or the
+  capability name differs from the server's `capability` setting.
+- *user not granted*: add it to `users` in the grant.
+- No receipt at all: the server is not a `targets` peer, or `tcp:7843` is not
+  allowed.
+
+**The server has a grant but sshd refuses the key**
+
+- `sudo -u tsid /usr/local/bin/tsid authorized-keys <user>` shows what sshd
+  gets.
+- Connect through the tailnet name or IP. Keys carry `from=` with the client's
+  tailnet addresses, so a LAN connection is refused.
+- With userspace networking, set `extra_source_addrs`
+  ([configuration](configuration.md#userspace-networking)).
+- With SELinux, `tsid doctor` checks the state directory's label.
+
+**Host key prompt still appears**
+`ssh -G <host> | grep -i knownhostscommand` should name tsid. Then
+`tsid known-hosts <host>` should print the host keys.
+
+## Logs, audit, metrics
+
+- Logs: `journalctl -u tsid`, `/var/log/tsid.log` (OpenRC, macOS).
+- `audit.jsonl` in the state directory records every grant added, refreshed,
+  changed, dropped or rejected, with the reason and the `WhoIs` answer behind
+  it. It is not rotated; add it to logrotate on busy servers.
+- Set `metrics.port` for Prometheus: grants, authorized keys, exchanges,
+  rejections and heartbeat age.
+
+## Upgrading
+
+Re-run the installer, or `sudo /usr/local/bin/tsid upgrade`. Configuration is
+kept and open SSH sessions survive. Agents speak wire protocol version 1.
