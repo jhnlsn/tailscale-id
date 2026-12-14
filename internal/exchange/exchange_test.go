@@ -47,7 +47,9 @@ var (
 		IPs: []netip.Addr{netip.MustParseAddr("100.64.0.2")}, Online: true, UserLogin: "me@example.com"}
 )
 
-const opsCap = `{"users":["ops"]}`
+var testAccount, _ = processAccount()
+var testGrantID = grantID(clientNode.StableID, testAccount)
+var ownerCap = `{"users":["` + testAccount + `"]}`
 
 // harness wires a server and a client together over loopback, each with its
 // own fake view of the tailnet.
@@ -71,7 +73,7 @@ func newHarness(t *testing.T) *harness {
 	h.srvTN = tailnet.NewFake(serverNode)
 	h.srvTN.SetPeer(clientNode)
 	h.srvTN.Alias(netip.MustParseAddr("127.0.0.1"), clientNode.StableID)
-	h.srvTN.SetCaps(clientNode.StableID, opsCap)
+	h.srvTN.SetCaps(clientNode.StableID, ownerCap)
 	h.cliTN = tailnet.NewFake(clientNode)
 	h.cliTN.SetPeer(serverNode)
 
@@ -130,11 +132,11 @@ func TestHappyPath(t *testing.T) {
 	h.sync(false)
 
 	g := h.srv.Grants()
-	ng := g.Nodes[clientNode.StableID]
+	ng := g.Nodes[testGrantID]
 	if ng == nil {
 		t.Fatal("server holds no grant")
 	}
-	if _, ok := ng.Users["ops"]; !ok || len(ng.Keys) != 1 || ng.Keys[0].String() != h.loginKey.String() {
+	if _, ok := ng.Users[testAccount]; !ok || len(ng.Keys) != 1 || ng.Keys[0].String() != h.loginKey.String() {
 		t.Fatalf("grant %+v", ng)
 	}
 	if !slices.Equal(ng.IPs, clientNode.IPs) {
@@ -150,7 +152,7 @@ func TestHappyPath(t *testing.T) {
 		t.Fatalf("names %v", he.Names)
 	}
 	rc := hosts.Receipts[serverNode.StableID]
-	if rc == nil || rc.Error != "" || !slices.Equal(rc.AcceptedUsers, []string{"ops"}) {
+	if rc == nil || rc.Error != "" || !slices.Equal(rc.AcceptedUsers, []string{testAccount}) {
 		t.Fatalf("receipt %+v", rc)
 	}
 	// State files exist on disk with the right modes.
@@ -193,22 +195,22 @@ func TestGrantRemovedAndReadded(t *testing.T) {
 	if len(h.srv.Grants().Nodes) != 0 {
 		t.Fatal("grant survived capability removal")
 	}
-	h.srvTN.SetCaps(clientNode.StableID, `{"users":["deploy"],"options":["no-pty"]}`)
+	h.srvTN.SetCaps(clientNode.StableID, `{"users":["`+testAccount+`"],"options":["no-pty"]}`)
 	h.sync(true)
-	ng := h.srv.Grants().Nodes[clientNode.StableID]
-	if ng == nil || ng.Users["deploy"][0] != "no-pty" {
+	ng := h.srv.Grants().Nodes[testGrantID]
+	if ng == nil || ng.Users[testAccount][0] != "no-pty" {
 		t.Fatalf("re-added grant %+v", ng)
 	}
 }
 
 func TestCapabilityNarrowedOnRecheck(t *testing.T) {
 	h := newHarness(t)
-	h.srvTN.SetCaps(clientNode.StableID, `{"users":["ops","deploy"]}`)
+	h.srvTN.SetCaps(clientNode.StableID, `{"users":["`+testAccount+`","other_account"]}`)
 	h.sync(false)
-	h.srvTN.SetCaps(clientNode.StableID, `{"users":["ops"],"options":["no-pty"]}`)
+	h.srvTN.SetCaps(clientNode.StableID, `{"users":["`+testAccount+`"],"options":["no-pty"]}`)
 	h.srv.Recheck(context.Background())
-	ng := h.srv.Grants().Nodes[clientNode.StableID]
-	if _, ok := ng.Users["deploy"]; ok || ng.Users["ops"][0] != "no-pty" {
+	ng := h.srv.Grants().Nodes[testGrantID]
+	if _, ok := ng.Users["other_account"]; ok || ng.Users[testAccount][0] != "no-pty" {
 		t.Fatalf("grant not narrowed: %+v", ng.Users)
 	}
 }
@@ -292,7 +294,7 @@ func post(t *testing.T, h *harness, body []byte) (*http.Response, ErrorResponse)
 
 func TestNodeIDMismatch(t *testing.T) {
 	h := newHarness(t)
-	body, _ := json.Marshal(Request{Proto: Proto, NodeID: "nOTHER", LoginKeys: []LoginKey{{Key: h.loginKey.String()}}})
+	body, _ := json.Marshal(Request{Proto: Proto, Account: testAccount, NodeID: "nOTHER", LoginKeys: []LoginKey{{Key: h.loginKey.String()}}})
 	res, er := post(t, h, body)
 	if res.StatusCode != http.StatusForbidden || !strings.Contains(er.Error, "node_id") {
 		t.Fatalf("status %d %+v", res.StatusCode, er)
@@ -309,7 +311,7 @@ func TestNodeIDMismatch(t *testing.T) {
 func TestUnknownSource(t *testing.T) {
 	h := newHarness(t)
 	h.srvTN.RemovePeer(clientNode.StableID)
-	body, _ := json.Marshal(Request{Proto: Proto, NodeID: clientNode.StableID, LoginKeys: []LoginKey{{Key: h.loginKey.String()}}})
+	body, _ := json.Marshal(Request{Proto: Proto, Account: testAccount, NodeID: clientNode.StableID, LoginKeys: []LoginKey{{Key: h.loginKey.String()}}})
 	if res, _ := post(t, h, body); res.StatusCode != http.StatusForbidden {
 		t.Fatalf("status %d", res.StatusCode)
 	}
@@ -337,7 +339,7 @@ func TestOversizedAndMalformed(t *testing.T) {
 func TestRequestFloodIsRateLimited(t *testing.T) {
 	h := newHarness(t)
 	h.srv.Rate, h.srv.Burst = rate.Every(time.Hour), 3
-	body, _ := json.Marshal(Request{Proto: Proto, NodeID: clientNode.StableID})
+	body, _ := json.Marshal(Request{Proto: Proto, Account: testAccount, NodeID: clientNode.StableID})
 	limited := 0
 	for range 20 {
 		if res, _ := post(t, h, body); res.StatusCode == http.StatusTooManyRequests {
@@ -352,13 +354,13 @@ func TestRequestFloodIsRateLimited(t *testing.T) {
 func TestBadKeysAndHints(t *testing.T) {
 	h := newHarness(t)
 	var keys []LoginKey
-	keys = append(keys, LoginKey{Key: h.loginKey.String(), UserHint: "root"})
+	keys = append(keys, LoginKey{Key: h.loginKey.String(), UserHint: "other_account"})
 	keys = append(keys, LoginKey{Key: `command="sh" ` + h.loginKey.String()})
 	keys = append(keys, LoginKey{Key: "ssh-ed25519 AAAA"})
 	for range 20 {
 		keys = append(keys, LoginKey{Key: newKey(t).String()})
 	}
-	body, _ := json.Marshal(Request{Proto: Proto, NodeID: clientNode.StableID, LoginKeys: keys})
+	body, _ := json.Marshal(Request{Proto: Proto, Account: testAccount, NodeID: clientNode.StableID, LoginKeys: keys})
 	res, err := http.Post(h.hs.URL+Path, "application/json", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
@@ -372,12 +374,12 @@ func TestBadKeysAndHints(t *testing.T) {
 	for _, r := range resp.Receipt.Rejected {
 		reasons += r.Reason + "\n"
 	}
-	for _, want := range []string{`user "root" not granted`, "options", "unparseable", "more than 16"} {
+	for _, want := range []string{`user "other_account" not granted`, "options", "unparseable", "more than 16"} {
 		if !strings.Contains(reasons, want) {
 			t.Errorf("missing rejection %q in:\n%s", want, reasons)
 		}
 	}
-	if n := len(h.srv.Grants().Nodes[clientNode.StableID].Keys); n != 14 {
+	if n := len(h.srv.Grants().Nodes[testGrantID].Keys); n != 14 {
 		t.Fatalf("stored %d keys, want 14", n)
 	}
 }
@@ -388,7 +390,7 @@ func TestClientRejectsImpostorServer(t *testing.T) {
 	h.srvTN = tailnet.NewFake(tailnet.Node{StableID: "nIMPOSTOR", IPs: serverNode.IPs})
 	h.srvTN.SetPeer(clientNode)
 	h.srvTN.Alias(netip.MustParseAddr("127.0.0.1"), clientNode.StableID)
-	h.srvTN.SetCaps(clientNode.StableID, opsCap)
+	h.srvTN.SetCaps(clientNode.StableID, ownerCap)
 	h.srv.TN = h.srvTN
 	h.sync(false)
 	if len(h.cli.Hosts().Hosts) != 0 {
@@ -432,10 +434,10 @@ func TestBackoffAndTargets(t *testing.T) {
 func TestRefreshKeepsGrantAlive(t *testing.T) {
 	h := newHarness(t)
 	h.sync(false)
-	exp1 := h.srv.Grants().Nodes[clientNode.StableID].Expires
+	exp1 := h.srv.Grants().Nodes[testGrantID].Expires
 	h.advance(31 * time.Minute)
 	h.sync(false)
-	exp2 := h.srv.Grants().Nodes[clientNode.StableID].Expires
+	exp2 := h.srv.Grants().Nodes[testGrantID].Expires
 	if !exp2.After(exp1) {
 		t.Fatal("refresh did not extend the grant")
 	}
@@ -443,7 +445,7 @@ func TestRefreshKeepsGrantAlive(t *testing.T) {
 	h.loginKey = newKey(t)
 	h.advance(time.Second)
 	h.sync(false)
-	if h.srv.Grants().Nodes[clientNode.StableID].Keys[0].String() != h.loginKey.String() {
+	if h.srv.Grants().Nodes[testGrantID].Keys[0].String() != h.loginKey.String() {
 		t.Fatal("new login key not pushed")
 	}
 }
@@ -499,7 +501,7 @@ func TestRequireProof(t *testing.T) {
 // A proof that doesn't verify is rejected even when proofs are optional.
 func TestBadProofRejected(t *testing.T) {
 	h := newHarness(t)
-	body, _ := json.Marshal(Request{Proto: Proto, NodeID: clientNode.StableID,
+	body, _ := json.Marshal(Request{Proto: Proto, Account: testAccount, NodeID: clientNode.StableID,
 		LoginKeys: []LoginKey{{Key: h.loginKey.String(), Proof: &proof.Proof{Time: h.clock().Unix(), Signature: "AAAA"}}}})
 	post(t, h, body)
 	if len(h.srv.Grants().Nodes) != 0 {
@@ -534,10 +536,10 @@ func TestPendingNodeGrantedOnPolicyChange(t *testing.T) {
 	if len(g.Nodes) != 0 || len(g.Pending) != 1 {
 		t.Fatalf("nodes=%d pending=%d", len(g.Nodes), len(g.Pending))
 	}
-	h.srvTN.SetCaps(clientNode.StableID, opsCap)
+	h.srvTN.SetCaps(clientNode.StableID, ownerCap)
 	h.srv.Recheck(context.Background())
 	g = h.srv.Grants()
-	if len(g.Nodes) != 1 || len(g.Pending) != 0 || len(g.Nodes[clientNode.StableID].Keys) != 1 {
+	if len(g.Nodes) != 1 || len(g.Pending) != 0 || len(g.Nodes[testGrantID].Keys) != 1 {
 		t.Fatalf("not promoted: nodes=%d pending=%d", len(g.Nodes), len(g.Pending))
 	}
 	// Removal parks it again; removing the node forgets it.
@@ -558,7 +560,7 @@ func TestPendingExpires(t *testing.T) {
 	h.srvTN.SetCaps(clientNode.StableID)
 	h.sync(false)
 	h.advance(2 * time.Hour)
-	h.srvTN.SetCaps(clientNode.StableID, opsCap)
+	h.srvTN.SetCaps(clientNode.StableID, ownerCap)
 	h.srv.Recheck(context.Background())
 	if g := h.srv.Grants(); len(g.Nodes) != 0 || len(g.Pending) != 0 {
 		t.Fatal("stale pending keys were activated")
@@ -619,8 +621,104 @@ func TestReceiptAfterFailures(t *testing.T) {
 		h.advance(time.Minute)
 		h.sync(true)
 		r := h.cli.Hosts().Receipts[serverNode.StableID]
-		if r.Error == "" || r.LastSuccess == nil || r.LastSuccess.LastSuccess != nil || !slices.Equal(r.LastSuccess.AcceptedUsers, []string{"ops"}) {
+		if r.Error == "" || r.LastSuccess == nil || r.LastSuccess.LastSuccess != nil || !slices.Equal(r.LastSuccess.AcceptedUsers, []string{testAccount}) {
 			t.Fatalf("receipt %+v", r)
 		}
+	}
+}
+
+func TestOwnerOnlyAcrossPolicyChanges(t *testing.T) {
+	h := newHarness(t)
+	t.Setenv("USER", "other_account")
+	t.Setenv("LOGNAME", "other_account")
+	t.Setenv("SUDO_USER", "other_account")
+	both := `{"users":["` + testAccount + `","other_account"]}`
+	h.srvTN.SetCaps(clientNode.StableID, both)
+	h.sync(false)
+	check := func() {
+		t.Helper()
+		ng := h.srv.Grants().Nodes[testGrantID]
+		if ng == nil || ng.Account != testAccount || !slices.Equal(ng.Users.Users(), []string{testAccount}) {
+			t.Fatalf("wrong scope: %+v", ng)
+		}
+	}
+	check()
+	h.srvTN.SetCaps(clientNode.StableID, `{"users":["other_account"]}`)
+	if _, err := h.srv.Recheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.srv.Grants().Nodes) != 0 {
+		t.Fatal("policy change redirected a key")
+	}
+	h.srvTN.SetCaps(clientNode.StableID, both)
+	if _, err := h.srv.Recheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	check()
+}
+
+func TestSeparateAccountsOnOneNode(t *testing.T) {
+	h := newHarness(t)
+	h.srvTN.SetCaps(clientNode.StableID, `{"users":["john","mary"]}`)
+	publish := func(account string, k sshkeys.Key) {
+		t.Helper()
+		body, _ := json.Marshal(Request{Proto: Proto, NodeID: clientNode.StableID, Account: account, LoginKeys: []LoginKey{{Key: k.String()}}})
+		if res, _ := post(t, h, body); res.StatusCode != http.StatusOK {
+			t.Fatal(res.Status)
+		}
+	}
+	mary := newKey(t)
+	publish("john", h.loginKey)
+	publish("mary", mary)
+	publish("john", newKey(t))
+	if err := h.srv.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.srv.Recheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	g := h.srv.Grants()
+	m := g.Nodes[grantID(clientNode.StableID, "mary")]
+	if len(g.Nodes) != 2 || m == nil || len(m.Keys) != 1 || m.Keys[0].String() != mary.String() || !slices.Equal(m.Users.Users(), []string{"mary"}) {
+		t.Fatalf("Mary's grant changed: %+v", m)
+	}
+}
+
+func TestRejectUnscopedPublication(t *testing.T) {
+	h := newHarness(t)
+	for _, req := range []Request{{Proto: 1, Account: testAccount}, {Proto: Proto}, {Proto: Proto, Account: "john,mary"}} {
+		req.NodeID = clientNode.StableID
+		req.LoginKeys = []LoginKey{{Key: h.loginKey.String()}}
+		body, _ := json.Marshal(req)
+		if res, _ := post(t, h, body); res.StatusCode != http.StatusBadRequest {
+			t.Fatalf("accepted %+v", req)
+		}
+	}
+	if g := h.srv.Grants(); len(g.Pending)+len(g.Nodes) > 0 {
+		t.Fatal("stored unscoped keys")
+	}
+}
+
+func TestLegacyGrantsRequireRepublication(t *testing.T) {
+	h := newHarness(t)
+	h.sync(false)
+	g := h.srv.Grants()
+	old := g.Nodes[testGrantID]
+	old.Account = ""
+	g.Schema = 1
+	g.Nodes = map[string]*store.NodeGrant{clientNode.StableID: old}
+	g.Pending = map[string]*store.NodeGrant{clientNode.StableID: old}
+	if err := store.WriteJSON(h.srv.StatePath, g, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.srv.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if g := h.srv.Grants(); len(g.Nodes)+len(g.Pending) != 0 {
+		t.Fatal("unscoped state survived upgrade")
+	}
+	h.sync(true)
+	if h.srv.Grants().Nodes[testGrantID] == nil {
+		t.Fatal("fresh publication failed")
 	}
 }

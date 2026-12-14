@@ -1,7 +1,7 @@
 // Package proof lets a client show that it holds the private key for a login
 // key it publishes, so a node can't register a public key it merely copied.
 //
-// The client signs a message bound to both node IDs and the current time;
+// The client signs a message bound to both node IDs, the account and the current time;
 // the server checks the signature against the published key. Proofs are
 // optional: the tailnet already authenticates which node is connecting.
 package proof
@@ -34,8 +34,8 @@ type Proof struct {
 
 // Message is what gets signed. It names both nodes so a proof made for one
 // server can't be replayed to another or by another client.
-func Message(clientID, serverID string, key sshkeys.Key, unix int64) []byte {
-	return []byte(fmt.Sprintf("tsid-proof-v1\n%s\n%s\n%d\n%s %s\n", clientID, serverID, unix, key.Type, key.Data))
+func Message(clientID, serverID, account string, key sshkeys.Key, unix int64) []byte {
+	return []byte(fmt.Sprintf("tsid-proof-v2\n%s\n%s\n%s\n%d\n%s %s\n", clientID, serverID, account, unix, key.Type, key.Data))
 }
 
 // Signer returns a signer for the public key, or an error if none is
@@ -43,14 +43,14 @@ func Message(clientID, serverID string, key sshkeys.Key, unix int64) []byte {
 type Signer func(key sshkeys.Key) (ssh.Signer, func(), error)
 
 // Sign produces a proof for key.
-func Sign(find Signer, clientID, serverID string, key sshkeys.Key, now time.Time) (*Proof, error) {
+func Sign(find Signer, clientID, serverID, account string, key sshkeys.Key, now time.Time) (*Proof, error) {
 	s, done, err := find(key)
 	if err != nil {
 		return nil, err
 	}
 	defer done()
 	unix := now.Unix()
-	msg := Message(clientID, serverID, key, unix)
+	msg := Message(clientID, serverID, account, key, unix)
 	var sig *ssh.Signature
 	// Never produce SHA-1 RSA signatures.
 	if as, ok := s.(ssh.AlgorithmSigner); ok && key.Type == ssh.KeyAlgoRSA {
@@ -65,7 +65,7 @@ func Sign(find Signer, clientID, serverID string, key sshkeys.Key, now time.Time
 }
 
 // Verify checks p against key.
-func Verify(p *Proof, clientID, serverID string, key sshkeys.Key, now time.Time) error {
+func Verify(p *Proof, clientID, serverID, account string, key sshkeys.Key, now time.Time) error {
 	if p == nil {
 		return errors.New("no proof of possession")
 	}
@@ -87,7 +87,7 @@ func Verify(p *Proof, clientID, serverID string, key sshkeys.Key, now time.Time)
 	if err != nil {
 		return err
 	}
-	if err := pk.Verify(Message(clientID, serverID, key, p.Time), &sig); err != nil {
+	if err := pk.Verify(Message(clientID, serverID, account, key, p.Time), &sig); err != nil {
 		return errors.New("proof signature does not verify")
 	}
 	return nil

@@ -42,7 +42,8 @@ accepted and why anything was rejected.
 
 - *no tsid capability for this source*: no grant in the policy matches, or the
   capability name differs from the server's `capability` setting.
-- *user not granted*: add it to `users` in the grant.
+- *publishing account not granted* means the client process username is
+  missing from the grant. Check the client service owner and policy.
 - No receipt at all: the server is not a `targets` peer, or `tcp:7843` is not
   allowed.
 
@@ -74,4 +75,11 @@ accepted and why anything was rejected.
 ## Upgrading
 
 Re-run the installer, or `sudo /usr/local/bin/tsid upgrade`. Configuration is
-kept and open SSH sessions survive. Agents speak wire protocol version 1.
+kept and open SSH sessions survive.
+
+Protocol v2 requires the publishing account. Version 1 agents cannot exchange
+keys with version 2. Keep a working static key or console available, upgrade
+servers first and restart upgraded clients to republish. Servers discard
+old grants without an account. Check `tsid status` and confirm a new login
+before closing your existing session. Server JSON now indexes grants and
+pending keys by `node_id:account`.

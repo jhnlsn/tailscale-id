@@ -110,7 +110,7 @@ func Run(ctx context.Context, o Options) []Check {
 		case !store.Fresh(g.Heartbeat, time.Now(), cfg.HeartbeatMaxAge.Duration):
 			add("heartbeat", Fail, "server state is stale (heartbeat %s); is the agent running? authorized-keys fails closed", ago(g.Heartbeat))
 		default:
-			add("heartbeat", OK, "server heartbeat %s, %d node(s) granted", ago(g.Heartbeat), len(g.Nodes))
+			add("heartbeat", OK, "server heartbeat %s, %d account grant(s)", ago(g.Heartbeat), len(g.Nodes))
 		}
 		if sshd.SELinuxEnabled(o.Env) {
 			out, err := o.Env.Query(ctx, "stat", "-c", "%C", filepath.Join(cfg.StateDir, store.GrantsFile))

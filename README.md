@@ -5,7 +5,8 @@
 without Tailscale SSH and without a central key server.
 
 - Laptops and servers publish their SSH **login keys**. A server accepts them
-  only for the local accounts your tailnet policy allows.
+  only for the account matching the publishing process’s username, and only
+  when the tailnet policy permits that account.
 - Servers publish their SSH **host keys**. Clients trust them automatically,
   so there is no "are you sure you want to continue connecting?" prompt.
 - Access is defined in the tailnet policy file. Each server enforces it with
@@ -34,15 +35,17 @@ access. See [docs/security.md](docs/security.md).
     "ip":  ["tcp:22", "tcp:7843"],
     "app": {
       "github.com/jhnlsn/tailscale-id/cap/ssh": [
-        { "users": ["ops", "deploy"] }
+        { "users": ["john"] }
       ]
     }
   }
 ]
 ```
 
-`users` are the local accounts the source may log in as. `root` must be listed
-explicitly. `options` may restrict a grant; see
+Run the client as your own user. For example, a client running as `john`
+publishes keys only for `john` on the server. The account must exist there
+and be listed in `users`. Restrict the grant to the accounts you trust that
+device to claim. See
 [docs/configuration.md](docs/configuration.md#capability).
 
 ### 2. Install
@@ -69,7 +72,7 @@ installing one, run `sudo tsid install --server` or `tsid install --client`.
 ### 3. Connect
 
 ```sh
-ssh deploy@web
+ssh john@web
 ```
 
 On an existing fleet, start with shadow mode: [docs/rollout.md](docs/rollout.md).

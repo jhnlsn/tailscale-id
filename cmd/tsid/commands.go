@@ -180,7 +180,7 @@ func cmdStatus(ctx context.Context, args []string) error {
 		fmt.Printf("tailscale:  unreachable (%v)\n", err)
 	}
 	if grants != nil {
-		fmt.Printf("\nserver heartbeat: %s%s\ngrants held:      %d node(s)\n", ago(grants.Heartbeat, now),
+		fmt.Printf("\nserver heartbeat: %s%s\ngrants held:      %d account grant(s)\n", ago(grants.Heartbeat, now),
 			staleNote(grants.Heartbeat, now, cfg.HeartbeatMaxAge.Duration), len(grants.Nodes))
 	}
 	fmt.Printf("\nclient heartbeat: %s\nhost keys held:   %d server(s)\n", ago(hosts.Heartbeat, now), len(hosts.Hosts))

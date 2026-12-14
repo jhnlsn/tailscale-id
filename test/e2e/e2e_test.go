@@ -284,14 +284,14 @@ func TestTailnet(t *testing.T) {
 	})
 
 	step("node_id that does not match WhoIs is refused", func(t *testing.T) {
-		code, body := e.post(`{"proto":1,"node_id":"nSOMEONEELSE","login_keys":[]}`)
+		code, body := e.post(`{"proto":2,"node_id":"nSOMEONEELSE","login_keys":[]}`)
 		if code != http.StatusForbidden || !strings.Contains(body, "node_id") {
 			t.Fatalf("%d %s", code, body)
 		}
 	})
 
 	step("oversized request is refused", func(t *testing.T) {
-		code, body := e.post(`{"proto":1,"node_id":"x","login_keys":[{"key":"` + strings.Repeat("A", 70<<10) + `"}]}`)
+		code, body := e.post(`{"proto":2,"node_id":"x","login_keys":[{"key":"` + strings.Repeat("A", 70<<10) + `"}]}`)
 		if code != http.StatusRequestEntityTooLarge {
 			t.Fatalf("%d %s", code, body)
 		}
@@ -300,7 +300,7 @@ func TestTailnet(t *testing.T) {
 	step("request flood is rate limited", func(t *testing.T) {
 		limited := 0
 		for range 30 {
-			if code, _ := e.post(`{"proto":1,"node_id":"x"}`); code == http.StatusTooManyRequests {
+			if code, _ := e.post(`{"proto":2,"node_id":"x"}`); code == http.StatusTooManyRequests {
 				limited++
 			}
 		}

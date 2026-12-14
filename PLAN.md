@@ -99,14 +99,14 @@ The client always starts the exchange, in the same direction as SSH. It works wi
 ```
 client                                     server (tailnet IP:7843)
   │  POST /v1/exchange                       │
-  │  { proto: 1, node_id, login_keys[] }     │
+  │  { proto: 2, node_id, account, login_keys[] }│
   │ ───────────────────────────────────────► │ WhoIs(remote addr)
   │                                          │  - node_id matches?
   │                                          │  - node not expired?
-  │                                          │  - read CapMap[cap] → users, options
+  │                                          │  - intersect CapMap[cap] with the account
   │                                          │ store grant, write state
   │ ◄─────────────────────────────────────── │
-  │  { proto: 1, node_id, host_keys[],       │
+  │  { proto: 2, node_id, host_keys[],       │
   │    names[], receipt: { accepted_users,   │
   │    rejected: [{key, reason}] } }         │
   │ WhoIs(server IP) → node_id matches?      │
@@ -345,7 +345,7 @@ The first install has to use whatever access you already have: SSH, Tailscale SS
 
 **Upgrades:**
 - Re-run the one-liner, or `tsid upgrade`, which follows the same path.
-- The wire protocol carries a version number. Agents accept the current version and the one before it, so a fleet with mixed versions keeps working during a rollout.
+- The wire protocol carries a version number. Protocol v2 requires the publishing process account. Both ends must use v2 so a v1 server cannot ignore account scope.
 
 **Failure behaviour**
 

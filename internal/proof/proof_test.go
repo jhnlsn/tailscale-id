@@ -43,20 +43,21 @@ func TestSignVerify(t *testing.T) {
 	now := time.Now()
 	for name, priv := range map[string]any{"ed": ed, "rsa": rk} {
 		k := keypair(t, priv, dir, name)
-		p, err := Sign(Local([]string{filepath.Join(dir, "*.pub")}), "nC", "nS", k, now)
+		p, err := Sign(Local([]string{filepath.Join(dir, "*.pub")}), "nC", "nS", "john", k, now)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if err := Verify(p, "nC", "nS", k, now.Add(time.Minute)); err != nil {
+		if err := Verify(p, "nC", "nS", "john", k, now.Add(time.Minute)); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		for what, err := range map[string]error{
-			"other client": Verify(p, "nX", "nS", k, now),
-			"other server": Verify(p, "nC", "nX", k, now),
-			"stale":        Verify(p, "nC", "nS", k, now.Add(time.Hour)),
-			"future":       Verify(p, "nC", "nS", k, now.Add(-time.Hour)),
-			"missing":      Verify(nil, "nC", "nS", k, now),
-			"garbage":      Verify(&Proof{Time: now.Unix(), Signature: "AAAA"}, "nC", "nS", k, now),
+			"other account": Verify(p, "nC", "nS", "other", k, now),
+			"other client":  Verify(p, "nX", "nS", "john", k, now),
+			"other server":  Verify(p, "nC", "nX", "john", k, now),
+			"stale":         Verify(p, "nC", "nS", "john", k, now.Add(time.Hour)),
+			"future":        Verify(p, "nC", "nS", "john", k, now.Add(-time.Hour)),
+			"missing":       Verify(nil, "nC", "nS", "john", k, now),
+			"garbage":       Verify(&Proof{Time: now.Unix(), Signature: "AAAA"}, "nC", "nS", "john", k, now),
 		} {
 			if err == nil {
 				t.Errorf("%s: %s accepted", name, what)
@@ -67,11 +68,11 @@ func TestSignVerify(t *testing.T) {
 	_, other, _ := ed25519.GenerateKey(rand.Reader)
 	k1 := keypair(t, ed, dir, "a")
 	k2 := keypair(t, other, t.TempDir(), "b")
-	p, _ := Sign(Local([]string{filepath.Join(dir, "a.pub")}), "nC", "nS", k1, now)
-	if Verify(p, "nC", "nS", k2, now) == nil {
+	p, _ := Sign(Local([]string{filepath.Join(dir, "a.pub")}), "nC", "nS", "john", k1, now)
+	if Verify(p, "nC", "nS", "john", k2, now) == nil {
 		t.Fatal("proof accepted for a different key")
 	}
-	if _, err := Sign(Local(nil), "nC", "nS", k2, now); err == nil {
+	if _, err := Sign(Local(nil), "nC", "nS", "john", k2, now); err == nil {
 		t.Fatal("signed without a private key")
 	}
 }

@@ -12,11 +12,10 @@ import (
 	"github.com/jhnlsn/tailscale-id/internal/proof"
 )
 
-// Protocol versions. A node accepts [MinProto, Proto], so a fleet with two
-// adjacent versions keeps working during a rollout.
+// Version 1 servers ignore account scope and must never accept v2 publications.
 const (
-	Proto    = 1
-	MinProto = 1
+	Proto    = 2
+	MinProto = 2
 )
 
 // Limits.
@@ -38,6 +37,7 @@ type LoginKey struct {
 
 // Request is the client's half of an exchange.
 type Request struct {
+	Account   string     `json:"account"`
 	Proto     int        `json:"proto"`
 	NodeID    string     `json:"node_id"`
 	LoginKeys []LoginKey `json:"login_keys"`

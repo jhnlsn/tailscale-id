@@ -26,7 +26,7 @@ func AuthorizedKeys(w io.Writer, g *store.Grants, user string, now time.Time, ma
 	n := 0
 	for _, ng := range g.SortedNodes() {
 		opts, ok := ng.Users[user]
-		if !ok || len(ng.IPs) == 0 {
+		if !ok || ng.Account == "" || ng.Account != user || len(ng.IPs) == 0 {
 			continue
 		}
 		if !ng.Expires.IsZero() && now.After(ng.Expires) {

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -63,7 +64,11 @@ func TestAgentsEndToEnd(t *testing.T) {
 	srvTN.SetUserspace(true)
 	srvTN.SetPeer(cliNode)
 	srvTN.Alias(netip.MustParseAddr("127.0.0.1"), cliNode.StableID)
-	srvTN.SetCaps(cliNode.StableID, `{"users":["ops"]}`)
+	owner, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvTN.SetCaps(cliNode.StableID, `{"users":["`+owner.Username+`","deploy"]}`)
 	cliTN := tailnet.NewFake(cliNode)
 	cliTN.SetPeer(srvNode)
 

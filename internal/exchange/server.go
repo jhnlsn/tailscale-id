@@ -132,6 +132,14 @@ func (s *Server) Load() error {
 		return err
 	}
 	s.mu.Lock()
+	// Pre-v2 grants have no trustworthy account scope. Require republication.
+	for _, entries := range []map[string]*store.NodeGrant{g.Nodes, g.Pending} {
+		for id, ng := range entries {
+			if ng == nil || !policy.ValidUser(ng.Account) || id != grantID(ng.StableID, ng.Account) {
+				delete(entries, id)
+			}
+		}
+	}
 	s.grants = g
 	s.mu.Unlock()
 	return nil
@@ -158,7 +166,7 @@ func (s *Server) audit(r store.AuditRecord) {
 
 func (s *Server) ensure() {
 	if s.grants == nil {
-		s.grants = &store.Grants{Schema: store.SchemaVersion, Nodes: map[string]*store.NodeGrant{}}
+		s.grants = &store.Grants{Schema: store.GrantSchemaVersion, Nodes: map[string]*store.NodeGrant{}}
 	}
 	if s.grants.Pending == nil {
 		s.grants.Pending = map[string]*store.NodeGrant{}
@@ -168,7 +176,7 @@ func (s *Server) ensure() {
 // persistLocked writes the grants with a fresh heartbeat. s.mu must be held.
 func (s *Server) persistLocked() error {
 	s.ensure()
-	s.grants.Schema = store.SchemaVersion
+	s.grants.Schema = store.GrantSchemaVersion
 	s.grants.Heartbeat = s.now().UTC()
 	s.grants.Shadow = s.Shadow
 	mode := s.StateMode
@@ -339,10 +347,36 @@ func (s *Server) serveExchange(w http.ResponseWriter, r *http.Request, who *tail
 		s.fail(w, http.StatusForbidden, "node key expired", base)
 		return
 	}
+	if !policy.ValidUser(req.Account) {
+		s.fail(w, http.StatusBadRequest, "missing or invalid publishing account", base)
+		return
+	}
 	s.Stats.exchange()
 
 	resp := s.apply(who, req, ev)
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// Account names cannot contain a colon. Keep simultaneous users independent.
+func grantID(node, account string) string { return node + ":" + account }
+
+func accountGrant(g policy.Grant, account string) policy.Grant {
+	if opts, ok := g[account]; ok {
+		return policy.Grant{account: opts}
+	}
+	return policy.Grant{}
+}
+
+// Bound pending state even if a peer submits a different account every time.
+// The caller holds s.mu and has removed any earlier entry for this account.
+func (s *Server) canPend(node string) bool {
+	count := 0
+	for _, ng := range s.grants.Pending {
+		if ng.StableID == node {
+			count++
+		}
+	}
+	return count < 32
 }
 
 // apply evaluates one exchange and updates the stored grant.
@@ -352,6 +386,7 @@ func (s *Server) apply(who *tailnet.WhoIs, req *Request, ev *store.Evidence) *Re
 
 	serverID := selfID(s.TN)
 	grant, problems := policy.Evaluate(who.Caps)
+	grant = accountGrant(grant, req.Account)
 	for _, p := range problems {
 		rc.Rejected = append(rc.Rejected, Rejection{Reason: p.String()})
 	}
@@ -372,7 +407,7 @@ func (s *Server) apply(who *tailnet.WhoIs, req *Request, ev *store.Evidence) *Re
 			continue
 		}
 		if s.RequireProof || lk.Proof != nil {
-			if err := proof.Verify(lk.Proof, req.NodeID, serverID, k, now); err != nil {
+			if err := proof.Verify(lk.Proof, req.NodeID, serverID, req.Account, k, now); err != nil {
 				reason := err.Error()
 				if lk.Proof == nil {
 					reason = "server requires proof of possession; set prove_keys = true on the client"
@@ -396,31 +431,32 @@ func (s *Server) apply(who *tailnet.WhoIs, req *Request, ev *store.Evidence) *Re
 	case len(who.Caps) == 0:
 		dropReason = "no tsid capability for this source"
 	case len(grant) == 0:
-		dropReason = "capability grants no usable users"
+		dropReason = "publishing account not granted"
 	case len(keys) == 0:
 		dropReason = "no valid login keys presented"
 	}
 
 	s.mu.Lock()
 	s.ensure()
-	prev := s.grants.Nodes[who.Node.StableID]
+	id := grantID(who.Node.StableID, req.Account)
+	prev := s.grants.Nodes[id]
 	var event GrantEvent
-	delete(s.grants.Pending, who.Node.StableID)
+	delete(s.grants.Pending, id)
 	if dropReason != "" {
 		rc.Rejected = append(rc.Rejected, Rejection{Reason: dropReason})
-		if len(grant) == 0 && len(keys) > 0 {
-			s.grants.Pending[who.Node.StableID] = &store.NodeGrant{
+		if len(grant) == 0 && len(keys) > 0 && s.canPend(who.Node.StableID) {
+			s.grants.Pending[id] = &store.NodeGrant{Account: req.Account,
 				StableID: who.Node.StableID, Name: who.Node.ShortName, UserLogin: who.Node.UserLogin,
 				IPs: append([]netip.Addr(nil), who.Node.IPs...), Users: policy.Grant{}, Keys: keys,
 				FirstSeen: now, Refreshed: now, Rechecked: now, Expires: now.Add(s.GrantTTL),
 			}
 		}
 		if prev != nil {
-			delete(s.grants.Nodes, who.Node.StableID)
+			delete(s.grants.Nodes, id)
 			event = GrantEvent{Event: store.EventGrantDropped, Node: prev.StableID, Name: prev.Name, Reason: dropReason}
 		}
 	} else {
-		ng := &store.NodeGrant{
+		ng := &store.NodeGrant{Account: req.Account,
 			StableID:  who.Node.StableID,
 			Name:      who.Node.ShortName,
 			UserLogin: who.Node.UserLogin,
@@ -443,7 +479,7 @@ func (s *Server) apply(who *tailnet.WhoIs, req *Request, ev *store.Evidence) *Re
 				kind = store.EventGrantChanged
 			}
 		}
-		s.grants.Nodes[ng.StableID] = ng
+		s.grants.Nodes[id] = ng
 		event = GrantEvent{Event: kind, Node: ng.StableID, Name: ng.Name, Users: grant, Keys: fps(keys)}
 		rc.AcceptedUsers = grant.Users()
 		rc.AcceptedKeys = fps(keys)
@@ -562,6 +598,7 @@ func (s *Server) Recheck(ctx context.Context) (bool, error) {
 				r.drop = "node key expired"
 			default:
 				r.users, _ = policy.Evaluate(who.Caps)
+				r.users = accountGrant(r.users, ng.Account)
 				r.ips = append([]netip.Addr(nil), who.Node.IPs...)
 			}
 		}
@@ -612,7 +649,7 @@ type recheck struct {
 // applyRecheckLocked applies one result unless an exchange replaced the
 // entry while WhoIs was running. s.mu must be held.
 func (s *Server) applyRecheckLocked(r recheck, now time.Time) (GrantEvent, bool) {
-	id := r.before.StableID
+	id := grantID(r.before.StableID, r.before.Account)
 	cur, granted := s.grants.Nodes[id]
 	if !granted {
 		cur = s.grants.Pending[id]
@@ -620,7 +657,7 @@ func (s *Server) applyRecheckLocked(r recheck, now time.Time) (GrantEvent, bool)
 	if cur == nil || !cur.Refreshed.Equal(r.before.Refreshed) {
 		return GrantEvent{}, false
 	}
-	event := GrantEvent{Node: id, Name: cur.Name, Keys: fps(cur.Keys)}
+	event := GrantEvent{Node: cur.StableID, Name: cur.Name, Keys: fps(cur.Keys)}
 
 	if r.drop != "" {
 		delete(s.grants.Nodes, id)

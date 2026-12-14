@@ -9,11 +9,13 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"slices"
 	"strconv"
 	"sync"
 	"time"
 
+	"github.com/jhnlsn/tailscale-id/internal/policy"
 	"github.com/jhnlsn/tailscale-id/internal/proof"
 	"github.com/jhnlsn/tailscale-id/internal/sshclient"
 	"github.com/jhnlsn/tailscale-id/internal/sshkeys"
@@ -354,12 +356,28 @@ func (c *Client) exchangeWith(ctx context.Context, st *tailnet.Status, peer tail
 	return hostsChanged, err
 }
 
+// processAccount never trusts USER, HOME, sudo variables or a configured target.
+func processAccount() (string, error) {
+	name, err := accountForUID(strconv.Itoa(os.Geteuid()))
+	if err != nil {
+		return "", fmt.Errorf("resolve process owner: %w", err)
+	}
+	if !policy.ValidUser(name) {
+		return "", fmt.Errorf("unsupported process account %q", name)
+	}
+	return name, nil
+}
+
 func (c *Client) doExchange(ctx context.Context, st *tailnet.Status, peer tailnet.Node, ip netip.Addr, keys []sshkeys.Key, rcpt *store.Receipt) (bool, error) {
-	req := Request{Proto: Proto, NodeID: st.Self.StableID}
+	owner, err := processAccount()
+	if err != nil {
+		return false, err
+	}
+	req := Request{Proto: Proto, NodeID: st.Self.StableID, Account: owner}
 	for _, k := range keys {
 		lk := LoginKey{Key: k.String(), Comment: k.Comment}
 		if c.Signer != nil {
-			p, err := proof.Sign(c.Signer, st.Self.StableID, peer.StableID, k, c.now())
+			p, err := proof.Sign(c.Signer, st.Self.StableID, peer.StableID, owner, k, c.now())
 			if err != nil {
 				c.log().Warn("cannot prove possession of key", "key", k.Fingerprint(), "err", err)
 			}

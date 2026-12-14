@@ -94,7 +94,7 @@ func setup(t *testing.T) *env {
 // writeGrants writes server state granting the test user from ips.
 func (e *env) writeGrants(heartbeat time.Time, ips []netip.Addr, opts []string) {
 	g := &store.Grants{Schema: 1, Heartbeat: heartbeat, Nodes: map[string]*store.NodeGrant{
-		"nLAPTOP": {StableID: "nLAPTOP", Name: "laptop", IPs: ips,
+		"nLAPTOP": {StableID: "nLAPTOP", Account: e.user, Name: "laptop", IPs: ips,
 			Users: policy.Grant{e.user: opts}, Keys: []sshkeys.Key{e.clientPub},
 			Expires: time.Now().Add(time.Hour)},
 	}}

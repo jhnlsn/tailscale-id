@@ -18,7 +18,7 @@ func grants(now time.Time) *store.Grants {
 	return &store.Grants{
 		Heartbeat: now,
 		Nodes: map[string]*store.NodeGrant{
-			"nB": {StableID: "nB", Name: "laptop",
+			"nB": {StableID: "nB", Account: "deploy", Name: "laptop",
 				IPs:     []netip.Addr{netip.MustParseAddr("100.64.0.2"), netip.MustParseAddr("fd7a:115c:a1e0::2")},
 				Users:   policy.Grant{"ops": {}, "deploy": {"no-agent-forwarding", "no-pty"}},
 				Keys:    []sshkeys.Key{{Type: "ssh-ed25519", Data: k1, Comment: "me"}},
@@ -47,8 +47,12 @@ func TestAuthorizedKeys(t *testing.T) {
 
 	b.Reset()
 	AuthorizedKeys(&b, g, "ops", now, 10*time.Minute)
-	if !strings.HasPrefix(b.String(), `from="100.64.0.2,fd7a:115c:a1e0::2" ssh-ed25519`) {
-		t.Fatalf("ops line %q", b.String())
+	if b.Len() != 0 {
+		t.Fatal("another account received deploy's key")
+	}
+	g.Nodes["nB"].Account = ""
+	if n, _ := AuthorizedKeys(&b, g, "deploy", now, 10*time.Minute); n != 0 {
+		t.Fatal("unscoped legacy key accepted")
 	}
 
 	b.Reset()
@@ -81,10 +85,10 @@ func TestCommentSanitized(t *testing.T) {
 func TestAuthorizedKeysExtraSources(t *testing.T) {
 	now := time.Now()
 	var b bytes.Buffer
-	if _, err := AuthorizedKeys(&b, grants(now), "ops", now, time.Hour, "127.0.0.1", "::1"); err != nil {
+	if _, err := AuthorizedKeys(&b, grants(now), "deploy", now, time.Hour, "127.0.0.1", "::1"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(b.String(), `from="100.64.0.2,fd7a:115c:a1e0::2,127.0.0.1,::1" `) {
+	if !strings.HasPrefix(b.String(), `from="100.64.0.2,fd7a:115c:a1e0::2,127.0.0.1,::1",`) {
 		t.Fatalf("%q", b.String())
 	}
 }

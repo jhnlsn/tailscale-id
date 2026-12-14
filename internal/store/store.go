@@ -28,11 +28,15 @@ const (
 	KnownHostsFile = "known_hosts"
 )
 
-// SchemaVersion is bumped on incompatible state changes.
+// SchemaVersion describes client host state.
 const SchemaVersion = 1
 
-// NodeGrant is what a server holds for one client node.
+// GrantSchemaVersion 2 keys server records by node ID and publishing account.
+const GrantSchemaVersion = 2
+
+// NodeGrant holds one publishing account on one client node.
 type NodeGrant struct {
+	Account   string        `json:"account"`
 	StableID  string        `json:"stable_id"`
 	Name      string        `json:"name"`
 	UserLogin string        `json:"user_login,omitempty"`
@@ -107,7 +111,7 @@ type Hosts struct {
 
 // LoadGrants reads the grants file. A missing file yields empty state.
 func LoadGrants(path string) (*Grants, error) {
-	g := &Grants{Schema: SchemaVersion, Nodes: map[string]*NodeGrant{}, Pending: map[string]*NodeGrant{}}
+	g := &Grants{Schema: GrantSchemaVersion, Nodes: map[string]*NodeGrant{}, Pending: map[string]*NodeGrant{}}
 	if err := readJSON(path, g); err != nil {
 		return nil, err
 	}
@@ -158,6 +162,9 @@ func (g *Grants) SortedNodes() []*NodeGrant {
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Name != out[j].Name {
 			return out[i].Name < out[j].Name
+		}
+		if out[i].StableID == out[j].StableID {
+			return out[i].Account < out[j].Account
 		}
 		return out[i].StableID < out[j].StableID
 	})

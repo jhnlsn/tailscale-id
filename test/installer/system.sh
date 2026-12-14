@@ -47,8 +47,8 @@ diagnose() {
 	grep -rn '^[[:space:]]*AuthorizedKeys' /etc/ssh/sshd_config /etc/ssh/sshd_config.d >&2 2>/dev/null
 	ls -ld / /usr /usr/local /usr/local/bin /usr/local/bin/tsid >&2 2>/dev/null
 	if id tsid >/dev/null 2>&1 && [ -x /usr/local/bin/tsid ]; then
-		echo "---- tsid authorized-keys deploy" >&2
-		as_tsid /usr/local/bin/tsid authorized-keys deploy >&2
+		echo "---- tsid authorized-keys tester" >&2
+		as_tsid /usr/local/bin/tsid authorized-keys tester >&2
 		echo "---- processes running as tsid" >&2
 		ps -o pid,ppid,etime,args -u tsid >&2 2>/dev/null
 		echo "---- ssh -v" >&2
@@ -163,7 +163,7 @@ policy() { # capability-values
 }
 EOF
 }
-policy '{"users": ["deploy"]}'
+policy '{"users": ["tester", "deploy"]}'
 hs() { headscale -c "$W/hs/config.yaml" "$@"; }
 start_bg() { # name command...
 	name=$1
@@ -214,7 +214,7 @@ login() {
 		-o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null \
 		-o 'KnownHostsCommand=/usr/local/bin/tsid known-hosts --state-dir $L/state %H' \
 		-o 'ProxyCommand=/usr/local/bin/tailscale --socket=$W/laptop.sock nc %h %p' \
-		-o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=20 -i $L/key deploy@$1 '$2'"
+		-o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=20 -i $L/key tester@$1 '$2'"
 }
 
 export TSID_BASE_URL="file://$ART" TSID_VERSION="$VERSION"
@@ -223,7 +223,7 @@ effective_akc() { "$SSHD" -T 2>/dev/null | awk 'tolower($1) == "authorizedkeysco
 # Some distributions ship a command of their own (systemd's userdbctl).
 baseline_akc=$(effective_akc)
 echo "AuthorizedKeysCommand before install: $baseline_akc"
-authorized() { as_tsid /usr/local/bin/tsid authorized-keys deploy | grep -q ssh-ed25519; }
+authorized() { as_tsid /usr/local/bin/tsid authorized-keys tester | grep -q ssh-ed25519; }
 revoked() { ! authorized; }
 
 # userspace tailscaled delivers logins from loopback.
@@ -281,10 +281,11 @@ if have_systemd || have_openrc; then
 		[ "$(ps -C tsid -o user=,args= 2>/dev/null | awk '/--config .etc/ { print $1 }' | head -n 1)" = tsid ] ||
 		fail "the service does not run as the tsid user"
 fi
-[ ! -e /home/deploy/.ssh/authorized_keys ] || fail "test is meaningless: deploy has a static authorized_keys"
+[ ! -e /home/tester/.ssh/authorized_keys ] || fail "test is meaningless: tester has a static authorized_keys"
 wait_for 60 "login through AuthorizedKeysCommand" login web true
 out=$(login web 'id -un')
-[ "$out" = deploy ] || fail "logged in as '$out'"
+[ "$out" = tester ] || fail "logged in as '$out'"
+if as_tsid /usr/local/bin/tsid authorized-keys deploy | grep -q ssh-ed25519; then fail "tester key leaked to deploy"; fi
 ok "ssh login through AuthorizedKeysCommand, strict host key checking, no static keys"
 wait_for 30 "a passing doctor" /usr/local/bin/tsid doctor
 /usr/local/bin/tsid doctor || fail "doctor reports a failure"
@@ -313,7 +314,7 @@ policy '{"users": ["someone-else"]}'
 kill -HUP "$(cat "$W/headscale.pid")"
 wait_for 30 "revocation" revoked
 if login web true 2>/dev/null; then fail "login still works after revocation"; fi
-policy '{"users": ["deploy"]}'
+policy '{"users": ["tester", "deploy"]}'
 kill -HUP "$(cat "$W/headscale.pid")"
 wait_for 30 "re-grant" login web true
 ok "removing the grant revokes access; adding it back restores it"

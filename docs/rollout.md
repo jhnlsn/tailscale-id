@@ -20,7 +20,7 @@ meant to, which is what shadow mode is for.
 
    ```sh
    sudo /usr/local/bin/tsid list
-   sudo -u tsid /usr/local/bin/tsid authorized-keys deploy
+   sudo -u tsid /usr/local/bin/tsid authorized-keys john
    ```
 
 4. **Turn the canary on.** `sudo /usr/local/bin/tsid install --server`. Keep

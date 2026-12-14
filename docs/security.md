@@ -31,6 +31,20 @@ and cannot submit or activate keys. For proof that a submitter controls
 the private key, enable `prove_keys` on clients before enabling
 `require_proof` on servers.
 
+## Client account scope
+
+The client resolves its effective UID to a local username and sends that
+account with its keys. The server intersects the account with the device’s
+grant on every exchange and policy recheck. OpenSSH gets keys only for that
+same account. Two users on one device have separate records. A proof of
+possession covers the account, both node IDs, the key and the timestamp.
+
+Tailscale authenticates the device. The username is a client assertion.
+A modified client can claim any account the policy allows that device,
+even with proof of possession of its own key. Grant only the accounts you
+trust every user of that device to access. For mutually untrusted users,
+use separate device identities and narrow grants.
+
 ## What tsid enforces
 
 - Keys are accepted only over a direct connection from the node that owns

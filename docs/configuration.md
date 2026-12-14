@@ -50,7 +50,9 @@ Unknown settings are an error. Restart the agent after editing:
 }
 ```
 
-- `users` (required): local account names. No wildcards.
+- `users` (required): local account names. Only the exact, case-sensitive
+  username of the publishing process can receive its keys. No wildcards.
+  A server configured to publish login keys runs as its service account.
 - `options` (optional): any of `no-pty`, `no-agent-forwarding`,
   `no-port-forwarding`, `no-X11-forwarding`, `command="..."`.
 
