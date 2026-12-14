@@ -65,10 +65,8 @@ type Config struct {
 	Role       string `toml:"role"`
 	Capability string `toml:"capability"`
 	Port       int    `toml:"port"`
-	// Listen overrides the addresses the server binds. Empty means every
-	// tailnet IP of this node. Needed for tailscaled in userspace
-	// networking mode, where inbound tailnet connections arrive on
-	// loopback (and WhoIs still resolves the real source).
+	// Listen restricts binding to a subset of this node's active tailnet
+	// addresses. Userspace mode permits only the loopback forwarding address.
 	Listen []string `toml:"listen"`
 	// SOCKS5 is the address of a SOCKS5 proxy used to reach peers. Only
 	// needed with tailscaled in userspace networking mode

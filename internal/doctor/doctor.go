@@ -8,7 +8,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -133,17 +132,13 @@ func Run(ctx context.Context, o Options) []Check {
 			add("userspace", Warn, `tailscaled uses userspace networking, so sshd sees logins coming from 127.0.0.1 and from= refuses them; set extra_source_addrs = ["127.0.0.1", "::1"] in the config`)
 		}
 		if !o.SkipNet && st != nil {
-			if ip, ok := st.Self.PreferredIP(); ok {
-				addr := net.JoinHostPort(ip.String(), strconv.Itoa(cfg.Port))
-				if st.Userspace {
-					addr = net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.Port))
-				}
-				if len(cfg.Listen) > 0 {
-					addr = cfg.Listen[0]
-					if _, _, err := net.SplitHostPort(addr); err != nil {
-						addr = net.JoinHostPort(addr, strconv.Itoa(cfg.Port))
-					}
-				}
+			addrs, err := st.ListenAddrs(cfg.Port, cfg.Listen)
+			if err != nil {
+				add("port", Fail, "invalid listener configuration: %v", err)
+			} else if len(addrs) == 0 {
+				add("port", Fail, "no active Tailscale address available")
+			} else {
+				addr := addrs[0]
 				c, err := net.DialTimeout("tcp", addr, 2*time.Second)
 				if err != nil {
 					add("port", Fail, "nothing answers on %s: %v", addr, err)

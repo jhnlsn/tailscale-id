@@ -10,13 +10,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sort"
-	"strconv"
 	"sync"
 	"time"
 
@@ -182,6 +179,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		case <-recheck.C:
 			a.recheck(ctx)
 		case <-syncT.C:
+			a.reconcileListeners(ctx)
 			wakeDiscovery()
 			if err := a.Client.Sync(ctx, false); err != nil {
 				a.Log.Warn("client sync", "err", err)
@@ -258,32 +256,15 @@ func (a *Agent) watch(ctx context.Context, out chan<- struct{}) {
 
 // listenAddrs computes the addresses the server should bind.
 func (a *Agent) listenAddrs(ctx context.Context, port int) ([]string, error) {
-	var out []string
-	if len(a.Cfg.Listen) > 0 && port == a.Cfg.Port {
-		for _, l := range a.Cfg.Listen {
-			if _, _, err := net.SplitHostPort(l); err != nil {
-				l = net.JoinHostPort(l, strconv.Itoa(port))
-			}
-			out = append(out, l)
-		}
-		return out, nil
-	}
 	st, err := a.TN.Status(ctx)
 	if err != nil {
 		return nil, err
 	}
-	ips := st.Self.IPs
-	if st.Userspace {
-		// Userspace tailscaled delivers tailnet connections to loopback and
-		// there is no interface carrying the tailnet IPs. WhoIs still
-		// identifies the real source, and refuses anything else.
-		ips = []netip.Addr{netip.AddrFrom4([4]byte{127, 0, 0, 1})}
+	var requested []string
+	if port == a.Cfg.Port {
+		requested = a.Cfg.Listen
 	}
-	for _, ip := range ips {
-		out = append(out, net.JoinHostPort(ip.String(), strconv.Itoa(port)))
-	}
-	sort.Strings(out)
-	return out, nil
+	return st.ListenAddrs(port, requested)
 }
 
 func (a *Agent) reconcileListeners(ctx context.Context) {
@@ -292,7 +273,15 @@ func (a *Agent) reconcileListeners(ctx context.Context) {
 	}
 	if a.Cfg.Metrics.Port > 0 {
 		src := &metrics.Source{Server: a.Server, Client: a.Client}
-		a.reconcile(ctx, a.Cfg.Metrics.Port, &a.metricsLn, src.Handler(), "metrics")
+		handler := src.Handler()
+		a.reconcile(ctx, a.Cfg.Metrics.Port, &a.metricsLn, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			who, err := a.TN.WhoIs(r.Context(), r.RemoteAddr, "")
+			if err != nil || who.Node.StableID == "" || who.Node.Expired {
+				http.Error(w, "tailnet peer required", http.StatusForbidden)
+				return
+			}
+			handler.ServeHTTP(w, r)
+		}), "metrics")
 	}
 }
 
@@ -300,7 +289,7 @@ func (a *Agent) reconcile(ctx context.Context, port int, set *map[string]context
 	want, err := a.listenAddrs(ctx, port)
 	if err != nil {
 		a.Log.Warn("cannot determine listen addresses", "what", what, "err", err)
-		return
+		want = nil // Close existing sockets when the bind addresses cannot be verified.
 	}
 	a.lnMu.Lock()
 	defer a.lnMu.Unlock()

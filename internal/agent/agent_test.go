@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -59,6 +60,7 @@ func TestAgentsEndToEnd(t *testing.T) {
 	cliNode := tailnet.Node{StableID: "nCLI", ShortName: "laptop", IPs: []netip.Addr{netip.MustParseAddr("100.64.0.2")}, Online: true}
 
 	srvTN := tailnet.NewFake(srvNode)
+	srvTN.SetUserspace(true)
 	srvTN.SetPeer(cliNode)
 	srvTN.Alias(netip.MustParseAddr("127.0.0.1"), cliNode.StableID)
 	srvTN.SetCaps(cliNode.StableID, `{"users":["ops"]}`)
@@ -132,4 +134,74 @@ func TestListenAddrsInUserspaceMode(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0] != "127.0.0.1:7843" {
 		t.Fatalf("userspace mode: %v %v", got, err)
 	}
+}
+
+func TestListenOnlyOnLocalTailnetIPs(t *testing.T) {
+	tn := tailnet.NewFake(tailnet.Node{StableID: "n", IPs: []netip.Addr{
+		netip.MustParseAddr("100.64.0.1"), netip.MustParseAddr("fd7a:115c:a1e0::1"),
+		netip.MustParseAddr("0.0.0.0"), netip.MustParseAddr("::"), netip.MustParseAddr("192.168.1.9"),
+	}})
+	a := New(config.Default(config.RoleServer, ""), tn, slog.Default())
+	ctx := context.Background()
+	for _, bad := range []string{"", ":7843", "0.0.0.0", "[::]:7843", "::", "localhost", "127.0.0.1", "192.168.1.9", "100.64.0.2", "100.64.0.1:22", "[::ffff:0.0.0.0]:7843"} {
+		a.Cfg.Listen = []string{"100.64.0.1", bad}
+		if got, err := a.listenAddrs(ctx, 7843); err == nil || len(got) != 0 {
+			t.Errorf("unsafe override %q: %v %v", bad, got, err)
+		}
+	}
+	a.Cfg.Listen = nil
+	if got, err := a.listenAddrs(ctx, 7843); err != nil || len(got) != 2 || got[0] != "100.64.0.1:7843" || got[1] != "[fd7a:115c:a1e0::1]:7843" {
+		t.Fatalf("defaults: %v %v", got, err)
+	}
+	a.Cfg.Listen = []string{"[fd7a:115c:a1e0::1]:7843"}
+	if got, err := a.listenAddrs(ctx, 7843); err != nil || len(got) != 1 || got[0] != a.Cfg.Listen[0] {
+		t.Fatalf("subset: %v %v", got, err)
+	}
+}
+
+func TestClientListenersAndDisconnect(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tn := tailnet.NewFake(tailnet.Node{StableID: "n", IPs: []netip.Addr{netip.MustParseAddr("100.64.0.1")}})
+	tn.SetUserspace(true)
+	cfg := config.Default(config.RoleClient, "")
+	cfg.Port = freePort(t)
+	a := New(cfg, tn, slog.Default())
+	a.reconcileListeners(ctx)
+	if len(a.listeners)+len(a.metricsLn) != 0 {
+		t.Fatal("default client opened a listener")
+	}
+	a.Cfg.Metrics.Port = freePort(t)
+	a.reconcileListeners(ctx)
+	addr := "127.0.0.1:" + strconv.Itoa(a.Cfg.Metrics.Port)
+	if len(a.listeners) != 0 || a.metricsLn[addr] == nil {
+		t.Fatal("expected only loopback metrics")
+	}
+	client := http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	check := func(path string, want int) {
+		t.Helper()
+		res, err := client.Get("http://" + addr + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != want {
+			t.Fatalf("%s: got %d, want %d", path, res.StatusCode, want)
+		}
+	}
+	check("/metrics", http.StatusForbidden)
+	tn.SetPeer(tailnet.Node{StableID: "peer"})
+	tn.Alias(netip.MustParseAddr("127.0.0.1"), "peer")
+	check("/metrics", http.StatusOK)
+	check("/v1/info", http.StatusNotFound)
+	tn.SetBackendState("Stopped")
+	a.reconcileListeners(ctx)
+	waitFor(t, "metrics listener closed", func() bool {
+		conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+		if err != nil {
+			return true
+		}
+		conn.Close()
+		return false
+	})
 }

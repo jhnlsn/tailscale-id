@@ -41,8 +41,11 @@ the private key, enable `prove_keys` on clients before enabling
 - Capability entries with unknown options are ignored.
 - Public keys are parsed strictly: no options or certificates, RSA of at least
   2048 bits, comments sanitised before they reach `authorized_keys`.
-- The exchange endpoint listens only on tailnet IPs, limits request size and
-  rate, and refuses any source `WhoIs` cannot identify.
+- Client mode opens no discovery or exchange listener. Server endpoints and
+  optional metrics bind only to this node's active Tailscale IPs. Userspace
+  networking uses 127.0.0.1 for local forwarding. All endpoints require
+  a verified, unexpired peer through `WhoIs`. Discovery and key exchange
+  share rate limits.
 - With `require_proof`, a node must also sign with the private key of each
   login key it publishes.
 

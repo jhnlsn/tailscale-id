@@ -31,12 +31,12 @@ Unknown settings are an error. Restart the agent after editing:
 | `shadow` | `false` | Collect grants without wiring sshd. |
 | `require_proof` | `false` | Server: accept a login key only with a signature proving the client holds the private key. |
 | `prove_keys` | `false` | Client: sign each key, using `ssh-agent` or an unencrypted private key beside the `.pub` file. |
-| `listen` | every tailnet IP | Server: addresses to bind. |
+| `listen` | every tailnet IP | Server only. Restricts binding to this node’s active Tailscale IPs. An optional port must match `port`. Wildcards, hostnames, LAN addresses and other nodes’ IPs disable the listener. Userspace networking permits only `127.0.0.1` for local forwarding. |
 | `socks5` | | SOCKS5 proxy used to reach peers (userspace `tailscaled`). |
 | `extra_source_addrs` | | Extra addresses in each key's `from=` list. |
 | `socket` | platform default | `tailscaled` LocalAPI socket. |
 | `state_dir` | see above | State directory. |
-| `metrics.port` | `0` (off) | Prometheus endpoint on the tailnet IPs. |
+| `metrics.port` | `0` (off) | Prometheus endpoint for verified, unexpired Tailscale peers. This is the only optional listener in client mode. |
 | `hooks.command` | | Shell command run when a grant changes. |
 | `hooks.webhook` | | URL that receives the same event as JSON. |
 
