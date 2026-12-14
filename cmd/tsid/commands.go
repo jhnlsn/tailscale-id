@@ -192,6 +192,9 @@ func cmdStatus(ctx context.Context, args []string) error {
 	fmt.Fprintln(tw, "  SERVER\tWHEN\tUSERS\tKEYS\tNOTES")
 	for _, r := range sortedReceipts(hosts) {
 		notes := r.Error
+		if prev := r.LastSuccess; prev != nil {
+			notes += fmt.Sprintf("; last success %s (users %s, %d keys)", ago(prev.Time, now), strings.Join(prev.AcceptedUsers, ","), len(prev.AcceptedKeys))
+		}
 		for _, rej := range r.Rejected {
 			if notes != "" {
 				notes += "; "

@@ -580,3 +580,44 @@ func TestNewSelfIdentityResetsBackoff(t *testing.T) {
 		t.Fatal("no immediate retry after the local identity changed")
 	}
 }
+
+func TestTargetEligibility(t *testing.T) {
+	for _, reason := range []string{"expired", "untagged"} {
+		t.Run(reason, func(t *testing.T) {
+			h := newHarness(t)
+			h.sync(false)
+			p := serverNode
+			p.Online = false
+			h.cliTN.SetPeer(p)
+			h.sync(false)
+			if h.cli.Hosts().Hosts[p.StableID] == nil {
+				t.Fatal("lost offline target")
+			}
+			if reason == "expired" {
+				p.Expired = true
+			} else {
+				p.Tags = nil
+			}
+			h.cliTN.SetPeer(p)
+			h.sync(false)
+			state, err := store.LoadHosts(filepath.Join(h.cli.StateDir, store.HostsFile))
+			if err != nil || len(state.Hosts) != 0 || len(state.Receipts) != 0 {
+				t.Fatalf("stale target: %+v %v", state, err)
+			}
+		})
+	}
+}
+
+func TestReceiptAfterFailures(t *testing.T) {
+	h := newHarness(t)
+	h.sync(false)
+	h.hs.Close()
+	for range 2 {
+		h.advance(time.Minute)
+		h.sync(true)
+		r := h.cli.Hosts().Receipts[serverNode.StableID]
+		if r.Error == "" || r.LastSuccess == nil || r.LastSuccess.LastSuccess != nil || !slices.Equal(r.LastSuccess.AcceptedUsers, []string{"ops"}) {
+			t.Fatalf("receipt %+v", r)
+		}
+	}
+}

@@ -212,7 +212,7 @@ func (c *Client) Sync(ctx context.Context, force bool) error {
 	var due []tailnet.Node
 	present := map[string]bool{}
 	for _, p := range st.Peers {
-		present[p.StableID] = true
+		present[p.StableID] = !p.Expired && p.HasAnyTag(c.Targets)
 		if !c.isTarget(p) {
 			continue
 		}
@@ -234,14 +234,20 @@ func (c *Client) Sync(ctx context.Context, force bool) error {
 			due = append(due, p)
 		}
 	}
-	// Forget servers that left the netmap, and peer state with them.
+	// Keep offline targets, but forget removed, expired or untagged servers.
 	pruned := false
 	for id, e := range c.hosts.Hosts {
 		if !present[id] {
 			delete(c.hosts.Hosts, id)
 			delete(c.hosts.Receipts, id)
-			c.audit(store.AuditRecord{Event: store.EventHostDropped, Node: id, Reason: "node left the tailnet"})
+			c.audit(store.AuditRecord{Event: store.EventHostDropped, Node: id, Reason: "node no longer eligible"})
 			c.log().Info("host dropped", "node", id, "names", e.Names)
+			pruned = true
+		}
+	}
+	for id := range c.hosts.Receipts {
+		if !present[id] {
+			delete(c.hosts.Receipts, id)
 			pruned = true
 		}
 	}
@@ -332,8 +338,13 @@ func (c *Client) exchangeWith(ctx context.Context, st *tailnet.Status, peer tail
 	}
 	c.mu.Lock()
 	c.ensure()
-	// Don't overwrite a good receipt with "connection refused" noise for
-	// peers that simply don't run tsid; keep the error visible otherwise.
+	if prev := c.hosts.Receipts[peer.StableID]; err != nil && prev != nil {
+		if prev.Error == "" {
+			rcpt.LastSuccess = prev
+		} else {
+			rcpt.LastSuccess = prev.LastSuccess
+		}
+	}
 	c.hosts.Receipts[peer.StableID] = rcpt
 	if perr := c.persistLocked(); perr != nil {
 		c.log().Error("writing client state failed", "err", perr)

@@ -68,6 +68,8 @@ type HostEntry struct {
 
 // Receipt is the server's answer to the last exchange, kept for `tsid status`.
 type Receipt struct {
+	// LastSuccess is populated only on failure, never nested beyond one level.
+	LastSuccess   *Receipt   `json:"last_success,omitempty"`
 	Peer          string     `json:"peer"`
 	PeerName      string     `json:"peer_name"`
 	Time          time.Time  `json:"time"`
