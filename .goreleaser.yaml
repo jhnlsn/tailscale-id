@@ -5,6 +5,7 @@ project_name: tsid
 before:
   hooks:
     - go mod verify
+    - scripts/third-party-notices.sh THIRD_PARTY_NOTICES
     # install.sh ships with the tag it was released with.
     - sh -c 'mkdir -p .release && sed "s/__TSID_VERSION__/{{ .Tag }}/" scripts/install.sh > .release/install.sh'
 
@@ -37,7 +38,9 @@ archives:
     name_template: '{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}'
     formats: [tar.gz]
     files:
+      - LICENSE
       - README.md
+      - THIRD_PARTY_NOTICES
 
 nfpms:
   - id: tsid
@@ -46,10 +49,16 @@ nfpms:
     homepage: https://github.com/jhnlsn/tailscale-id
     description: SSH public key distribution over a Tailscale tailnet.
     maintainer: jhnlsn <jhnlsn@users.noreply.github.com>
+    license: Apache-2.0
     formats: [deb, rpm, apk]
     # The same place install.sh uses, so `tsid install` and package upgrades
     # act on one binary. sshd needs a root-owned path.
     bindir: /usr/local/bin
+    contents:
+      - src: LICENSE
+        dst: /usr/share/doc/tsid/LICENSE
+      - src: THIRD_PARTY_NOTICES
+        dst: /usr/share/doc/tsid/THIRD_PARTY_NOTICES
     scripts:
       postinstall: packaging/postinstall.sh
       preremove: packaging/preremove.sh

@@ -17,6 +17,12 @@ cd "$(dirname "$0")/../.."
 mkdir -p "$out"
 tarball=tsid_0.0.0-test_linux_$arch.tar.gz
 cp "dist/$tarball" dist/checksums.txt scripts/install.sh test/installer/system.sh test/installer/container.sh "$out/"
+for f in LICENSE THIRD_PARTY_NOTICES; do
+	if ! tar -tzf "$out/$tarball" | grep -qx "$f"; then
+		echo "artifacts: $tarball has no $f" >&2
+		exit 1
+	fi
+done
 
 hs_version=$(sed -n 's/^HEADSCALE_VERSION=//p' scripts/e2e.sh)
 hs_name=headscale_${hs_version}_linux_$arch

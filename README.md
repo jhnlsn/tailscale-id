@@ -109,3 +109,12 @@ cosign verify-blob checksums.txt \
 - [Security model](docs/security.md)
 - [Development and testing](docs/development.md)
 - [Cloud-init and Ansible examples](deploy/)
+
+## License
+
+`tsid` is licensed under the [Apache License 2.0](LICENSE). Release archives and
+packages include `THIRD_PARTY_NOTICES`, with the licenses of the code compiled
+into the binary.
+
+`tsid` is an independent project. It is not affiliated with or endorsed by
+Tailscale Inc. Tailscale is a trademark of Tailscale Inc.

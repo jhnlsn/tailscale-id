@@ -548,7 +548,7 @@ Docker compose with N containers. Each runs `tailscaled` (userspace networking),
 4. **macOS as an SSH server:** supported in code; not yet tested on a real install.
 5. **Windows:** out of scope for v1.
 
-Still open: the project has no license.
+License: Apache-2.0.
 
 ---
 

@@ -1,6 +1,7 @@
 /tsid
 /dist/
 /.release/
+/THIRD_PARTY_NOTICES
 *.test
 *.out
 .DS_Store
