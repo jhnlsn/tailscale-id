@@ -15,6 +15,8 @@ set -eu
 # RHEL-family sudo leaves /usr/local/bin off PATH.
 PATH=/usr/local/bin:$PATH
 export PATH
+# GitHub's runners set these, and they must not reach the test users.
+unset XDG_CONFIG_HOME XDG_STATE_HOME
 
 [ "${TSID_DISPOSABLE:-}" = 1 ] || {
 	echo "refusing to run: this modifies the system. Set TSID_DISPOSABLE=1 on a throwaway machine." >&2
@@ -37,15 +39,33 @@ chmod 0755 "$W"
 
 step() { printf '\n=== %s\n' "$*"; }
 ok() { printf 'ok: %s\n' "$*"; }
+# What sshd is configured to do and who it will believe, for a failed run.
+diagnose() {
+	echo "---- sshd key configuration" >&2
+	"${SSHD:-/usr/sbin/sshd}" -T 2>/dev/null | grep -Ei '^(authorizedkeys|loglevel|usepam|pubkey)' >&2
+	ls -l /etc/ssh/sshd_config.d >&2 2>/dev/null
+	grep -rn '^[[:space:]]*AuthorizedKeys' /etc/ssh/sshd_config /etc/ssh/sshd_config.d >&2 2>/dev/null
+	ls -ld / /usr /usr/local /usr/local/bin /usr/local/bin/tsid >&2 2>/dev/null
+	if id tsid >/dev/null 2>&1 && [ -x /usr/local/bin/tsid ]; then
+		echo "---- tsid authorized-keys deploy" >&2
+		as_tsid /usr/local/bin/tsid authorized-keys deploy >&2
+		echo "---- processes running as tsid" >&2
+		ps -o pid,ppid,etime,args -u tsid >&2 2>/dev/null
+		echo "---- ssh -v" >&2
+		SSH_DEBUG=-v login web true >&2 2>&1
+	fi
+	return 0
+}
 fail() {
 	printf 'FAIL: %s\n' "$*" >&2
+	diagnose || true
 	for f in "$W"/*.log /var/log/tsid.log; do
 		[ -f "$f" ] && {
 			echo "---- $f" >&2
 			tail -n 25 "$f" >&2
 		}
 	done
-	command -v journalctl >/dev/null 2>&1 && journalctl -u tsid -u ssh -u sshd -n 40 --no-pager >&2
+	command -v journalctl >/dev/null 2>&1 && journalctl -u tsid -u ssh -u sshd -n 120 --no-pager >&2
 	command -v ausearch >/dev/null 2>&1 && ausearch -m avc -ts recent 2>/dev/null | tail -n 20 >&2
 	exit 1
 }
@@ -61,8 +81,18 @@ wait_for() { # seconds description command...
 }
 have_systemd() { [ -d /run/systemd/system ]; }
 have_openrc() { [ -d /run/openrc ] && command -v rc-service >/dev/null 2>&1; }
+# Run as the service account without opening a login session: su would start a
+# systemd user manager for it that outlives the command and holds the account.
+as_tsid() { # command...
+	if have_systemd; then
+		setpriv --reuid=tsid --regid=tsid --clear-groups "$@"
+	else
+		su -s /bin/sh tsid -c "$*"
+	fi
+}
 as_user() { # user command-string
-	su -s /bin/sh "$1" -c "$2"
+	# su can load them again from /etc/environment, so unset them inside.
+	su -s /bin/sh "$1" -c "unset XDG_CONFIG_HOME XDG_STATE_HOME; $2"
 }
 
 cleanup() {
@@ -163,7 +193,9 @@ ok "tailnet up (laptop $laptop_ip)"
 
 step "set up the laptop client"
 L=/home/tester/tsid
-as_user tester "mkdir -p $L && ssh-keygen -q -t ed25519 -N '' -f $L/key"
+# ssh-keygen leaves the mode to the umask, which a default ACL on /home
+# overrides (GitHub's runners); ssh then ignores the key.
+as_user tester "mkdir -p $L && ssh-keygen -q -t ed25519 -N '' -f $L/key && chmod 600 $L/key"
 cat >"$L/config.toml" <<EOF
 role = "client"
 socket = "$W/laptop.sock"
@@ -178,7 +210,7 @@ chown tester "$L/config.toml"
 # login HOST COMMAND: ssh from the laptop with strict checking and only
 # tsid-supplied host keys.
 login() {
-	as_user tester "ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes \
+	as_user tester "ssh ${SSH_DEBUG:-} -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes \
 		-o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null \
 		-o 'KnownHostsCommand=/usr/local/bin/tsid known-hosts --state-dir $L/state %H' \
 		-o 'ProxyCommand=/usr/local/bin/tailscale --socket=$W/laptop.sock nc %h %p' \
@@ -186,8 +218,13 @@ login() {
 }
 
 export TSID_BASE_URL="file://$ART" TSID_VERSION="$VERSION"
-effective_akc() { "$SSHD" -T 2>/dev/null | awk '$1 == "authorizedkeyscommand" { print $2 }'; }
-authorized() { as_user tsid "/usr/local/bin/tsid authorized-keys deploy" | grep -q ssh-ed25519; }
+# Newer OpenSSH prints keywords capitalised.
+effective_akc() { "$SSHD" -T 2>/dev/null | awk 'tolower($1) == "authorizedkeyscommand" { sub(/^[^ ]+ /, ""); print }'; }
+# Some distributions ship a command of their own (systemd's userdbctl).
+baseline_akc=$(effective_akc)
+echo "AuthorizedKeysCommand before install: $baseline_akc"
+authorized() { as_tsid /usr/local/bin/tsid authorized-keys deploy | grep -q ssh-ed25519; }
+revoked() { ! authorized; }
 
 # userspace tailscaled delivers logins from loopback.
 allow_loopback() {
@@ -209,7 +246,7 @@ restart_agent() {
 
 step "install --server --shadow"
 sh "$ART/install.sh" --server --shadow || fail "shadow install failed"
-[ "$(effective_akc)" = none ] || fail "shadow mode wired sshd"
+[ "$(effective_akc)" = "$baseline_akc" ] || fail "shadow mode wired sshd"
 allow_loopback
 start_bg client su -s /bin/sh tester -c "exec /usr/local/bin/tsid agent --config $L/config.toml"
 wait_for 60 "grant in shadow mode" authorized
@@ -218,7 +255,18 @@ ok "shadow mode collects grants and leaves sshd alone"
 
 step "install --server"
 sh "$ART/install.sh" --server || fail "install failed"
-[ "$(effective_akc)" = /usr/local/bin/tsid ] || fail "AuthorizedKeysCommand not active: $(effective_akc)"
+case $(effective_akc) in
+*"/usr/local/bin/tsid authorized-keys %u") ;;
+*) fail "AuthorizedKeysCommand not active: $(effective_akc)" ;;
+esac
+case $baseline_akc in
+*userdbctl*)
+	case $(effective_akc) in
+	*"userdbctl ssh-authorized-keys %u --chain "*) ;;
+	*) fail "userdbctl was not kept: $(effective_akc)" ;;
+	esac
+	;;
+esac
 "$SSHD" -t || fail "sshd -t fails after install"
 [ "$(stat -c '%U %a' /usr/local/bin/tsid)" = "root 755" ] || fail "binary ownership: $(stat -c '%U %a' /usr/local/bin/tsid)"
 have_systemd || have_openrc || restart_agent
@@ -238,6 +286,7 @@ wait_for 60 "login through AuthorizedKeysCommand" login web true
 out=$(login web 'id -un')
 [ "$out" = deploy ] || fail "logged in as '$out'"
 ok "ssh login through AuthorizedKeysCommand, strict host key checking, no static keys"
+wait_for 30 "a passing doctor" /usr/local/bin/tsid doctor
 /usr/local/bin/tsid doctor || fail "doctor reports a failure"
 
 step "server-role ssh client configuration"
@@ -262,7 +311,7 @@ ok "idempotent; config kept; session alive"
 step "revocation"
 policy '{"users": ["someone-else"]}'
 kill -HUP "$(cat "$W/headscale.pid")"
-wait_for 30 "revocation" sh -c "! su -s /bin/sh tsid -c '/usr/local/bin/tsid authorized-keys deploy' | grep -q ssh-ed25519"
+wait_for 30 "revocation" revoked
 if login web true 2>/dev/null; then fail "login still works after revocation"; fi
 policy '{"users": ["deploy"]}'
 kill -HUP "$(cat "$W/headscale.pid")"
@@ -286,7 +335,7 @@ SUDO_USER=tester SUDO_UID=$(id -u tester) sh "$ART/install.sh" --uninstall --pur
 if grep -q tsid /home/tester/.ssh/config; then fail "sudo uninstall left the user's block"; fi
 [ "$(stat -c '%U' /home/tester/.ssh/config)" = tester ] || fail "sudo uninstall took ownership of ~/.ssh/config"
 "$SSHD" -t || fail "sshd -t fails after uninstall"
-[ "$(effective_akc)" = none ] || fail "AuthorizedKeysCommand still set"
+[ "$(effective_akc)" = "$baseline_akc" ] || fail "AuthorizedKeysCommand not restored: $(effective_akc)"
 [ ! -e /usr/local/bin/tsid ] || fail "binary left behind"
 [ ! -e /etc/tsid ] || fail "config left behind after --purge"
 if id tsid >/dev/null 2>&1; then fail "tsid user left behind"; fi

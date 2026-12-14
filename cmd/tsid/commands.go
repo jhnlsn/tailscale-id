@@ -65,6 +65,10 @@ func cmdAuthorizedKeys(ctx context.Context, args []string) error {
 	if !policy.ValidUser(user) {
 		return nil // sshd passes whatever was typed; unknown names get nothing
 	}
+	if err := dropRoot(); err != nil {
+		fmt.Fprintf(os.Stderr, "tsid: %v; authorizing no keys\n", err)
+		return nil
+	}
 	cfg, err := config.Load(*cfgPath, config.RoleServer, "")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "tsid: %v; using defaults\n", err)

@@ -142,7 +142,7 @@ Offline nodes that are still in the netmap keep their grants until the TTL runs 
 
 ### 3.6 sshd integration (server)
 
-The drop-in file `/etc/ssh/sshd_config.d/50-tsid.conf`:
+The drop-in file `/etc/ssh/sshd_config.d/10-tsid.conf`:
 
 ```
 AuthorizedKeysCommand /usr/local/bin/tsid authorized-keys %u
@@ -560,6 +560,7 @@ Where the code differs from the sections above, the code and `docs/` are right.
 - **Revocation (3.5):** servers also re-run `WhoIs` every 5 seconds, because a change to a capability's value alone may raise no IPN bus event.
 - **Pending nodes:** a server remembers keys from a node that has no grant yet, so adding a grant takes effect in seconds.
 - **New settings:** `socks5` and `extra_source_addrs` (userspace `tailscaled`), `require_proof` and `prove_keys` (proof of possession), `listen`.
+- **sshd drop-in:** `10-tsid.conf` (3.6 said `50-`). Where systemd's `userdbctl` is already the `AuthorizedKeysCommand` (Arch Linux), install keeps it and chains tsid after it with `--chain` instead of refusing.
 - **SELinux:** install adds a file-context policy module for the state directory; without it sshd cannot read the state.
 - **Images and containers:** if systemd is present but not running, install enables the unit and succeeds.
 - **Signatures (7.1):** cosign v3 Sigstore bundle (`checksums.txt.sigstore.json`).
@@ -571,7 +572,8 @@ Where the code differs from the sections above, the code and `docs/` are right.
 
 M0 to M5 and the packaging items from "Later" are implemented. Not done or not verified:
 
-- Nothing has run on GitHub Actions yet, and no release exists, so the one-line install URL does not work yet.
+- CI, end-to-end and installer workflows pass on GitHub Actions. The release workflow has not run and no release exists, so the one-line install URL does not work yet.
 - Not tested against Tailscale's hosted control plane (tests use Headscale).
-- Not tested: a macOS server install, the Mac App Store Tailscale variant, FreeBSD at run time, Arch Linux, amd64 and armv7 at run time.
+- Not tested: a macOS server install, the Mac App Store Tailscale variant, FreeBSD at run time, armv7 at run time. Arch Linux is tested in a container only.
+- Newer OpenSSH also creates an `ssh-mldsa44-ed25519` host key, which tsid does not distribute. Logins use the ed25519 key, and the agent logs a warning.
 - Repository settings (branch and tag protection, immutable releases, Pages) and the Homebrew tap are not set up.

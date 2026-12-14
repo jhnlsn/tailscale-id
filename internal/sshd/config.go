@@ -11,11 +11,13 @@ import (
 	"github.com/jhnlsn/tailscale-id/internal/sys"
 )
 
-// Paths.
+// Paths. sshd keeps the first value it reads for a keyword and reads drop-ins
+// in name order, so tsid's must sort before systemd's 20-systemd-userdb.conf.
 const (
-	MainConfig = "/etc/ssh/sshd_config"
-	DropInDir  = "/etc/ssh/sshd_config.d"
-	DropInPath = DropInDir + "/50-tsid.conf"
+	MainConfig   = "/etc/ssh/sshd_config"
+	DropInDir    = "/etc/ssh/sshd_config.d"
+	DropInPath   = DropInDir + "/10-tsid.conf"
+	userdbDropIn = DropInDir + "/20-systemd-userdb.conf"
 )
 
 // CommandUser is the account sshd runs `tsid authorized-keys` as.
@@ -31,9 +33,64 @@ func Directives(bin, goos string) string {
 	return fmt.Sprintf("AuthorizedKeysCommand %s authorized-keys %%u\nAuthorizedKeysCommandUser %s\n", bin, CommandUser(goos))
 }
 
-// DropIn is the content of the drop-in file.
-func DropIn(bin, goos string) string {
-	return "# Managed by tsid (github.com/jhnlsn/tailscale-id). Removed by `tsid uninstall`.\n" + Directives(bin, goos)
+// chainDirectives keeps systemd's lookup of keys in user records and runs
+// tsid after it. userdbctl must run as root; `tsid authorized-keys` drops to
+// its own account when started that way.
+func chainDirectives(userdbctl, bin string) string {
+	return fmt.Sprintf("AuthorizedKeysCommand %s ssh-authorized-keys %%u --chain %s authorized-keys %%u\nAuthorizedKeysCommandUser root\n", userdbctl, bin)
+}
+
+var userdbRE = regexp.MustCompile(`^(/\S*/userdbctl) ssh-authorized-keys %u$`)
+
+// stockUserdb returns the path of userdbctl if value is the command systemd
+// configures, with nothing added.
+func stockUserdb(value string) string {
+	if m := userdbRE.FindStringSubmatch(value); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// userdbToChain decides whether tsid must run behind userdbctl, given the
+// output of `sshd -T` (empty if it could not be run). It returns userdbctl's
+// path, or "" to configure tsid alone. Any other AuthorizedKeysCommand is an
+// error: tsid does not replace one it cannot keep working.
+func userdbToChain(ctx context.Context, e *sys.Env, dump, bin string) (string, error) {
+	current := Effective(dump, "authorizedkeyscommand")
+	var userdbctl string
+	switch {
+	case IsOurs(current, bin):
+		if before, _, chained := strings.Cut(current, " --chain "); chained {
+			return stockUserdb(before), nil
+		}
+		// userdb may have been set up since tsid was, hidden behind ours.
+		userdbctl = configuredUserdb(e)
+	case current == "" || current == "none":
+		if dump == "" { // e.g. no host keys yet; go by the files
+			userdbctl = configuredUserdb(e)
+		}
+	default:
+		userdbctl = stockUserdb(current)
+		if userdbctl == "" || Effective(dump, "authorizedkeyscommanduser") != "root" {
+			return "", fmt.Errorf("sshd already has AuthorizedKeysCommand %q; tsid will not replace it. Remove it, or chain it from a wrapper script, then re-run", current)
+		}
+	}
+	if userdbctl == "" {
+		return "", nil
+	}
+	if out, err := e.Query(ctx, userdbctl, "--help"); err != nil || !strings.Contains(string(out), "--chain") {
+		return "", fmt.Errorf("sshd uses %s for AuthorizedKeysCommand, and this version cannot chain another command (systemd 250 or later can); remove %s, then re-run", userdbctl, userdbDropIn)
+	}
+	return userdbctl, nil
+}
+
+// configuredUserdb returns userdbctl's path if systemd's drop-in sets it up.
+func configuredUserdb(e *sys.Env) string {
+	data, err := e.ReadFile(userdbDropIn)
+	if err != nil {
+		return ""
+	}
+	return stockUserdb(Effective(string(data), "authorizedkeyscommand"))
 }
 
 var includeRE = regexp.MustCompile(`(?mi)^\s*Include\s+\S*sshd_config\.d/`)
@@ -61,9 +118,14 @@ func Effective(sshdT, keyword string) string {
 	return ""
 }
 
-// IsOurs reports whether an AuthorizedKeysCommand value is tsid's.
+// IsOurs reports whether an AuthorizedKeysCommand value runs tsid, alone or
+// chained behind userdbctl.
 func IsOurs(value, bin string) bool {
-	return strings.HasPrefix(value, bin+" authorized-keys")
+	own := bin + " authorized-keys"
+	if before, after, chained := strings.Cut(value, " --chain "); chained {
+		return stockUserdb(before) != "" && strings.HasPrefix(after, own)
+	}
+	return strings.HasPrefix(value, own)
 }
 
 // Binary finds sshd.
@@ -101,14 +163,23 @@ type Wiring struct {
 }
 
 // Enable wires tsid into sshd: a drop-in if sshd_config includes the
-// drop-in directory, otherwise a marked block at the top of sshd_config.
+// drop-in directory, otherwise a marked block at the top of sshd_config. If
+// systemd already looks keys up in user records, tsid is chained after it.
 // It validates with `sshd -t` and restores the previous files on failure,
 // then reloads sshd so open sessions survive.
 func Enable(ctx context.Context, e *sys.Env, bin string) error {
-	if dump, err := Dump(ctx, e); err == nil {
-		if v := Effective(dump, "authorizedkeyscommand"); v != "" && v != "none" && !IsOurs(v, bin) {
-			return fmt.Errorf("sshd already has AuthorizedKeysCommand %q; tsid will not replace it. Remove it, or chain it from a wrapper script, then re-run", v)
-		}
+	dump, err := Dump(ctx, e)
+	if err != nil {
+		dump = ""
+	}
+	userdbctl, err := userdbToChain(ctx, e, dump, bin)
+	if err != nil {
+		return err
+	}
+	directives := Directives(bin, e.OS())
+	if userdbctl != "" {
+		directives = chainDirectives(userdbctl, bin)
+		e.Logf("sshd: keeping systemd's %s lookup and chaining tsid after it", userdbctl)
 	}
 	main, err := e.ReadFile(MainConfig)
 	if err != nil {
@@ -129,7 +200,8 @@ func Enable(ctx context.Context, e *sys.Env, bin string) error {
 	}
 
 	if HasInclude(string(main)) {
-		if err := e.WriteFile(DropInPath, []byte(DropIn(bin, e.OS())), 0o644); err != nil {
+		header := "# Managed by tsid (github.com/jhnlsn/tailscale-id). Removed by `tsid uninstall`.\n"
+		if err := e.WriteFile(DropInPath, []byte(header+directives), 0o644); err != nil {
 			return err
 		}
 		// Clean up a block left by an earlier install without Include.
@@ -141,7 +213,7 @@ func Enable(ctx context.Context, e *sys.Env, bin string) error {
 		}
 		e.Logf("sshd: wrote %s", DropInPath)
 	} else {
-		block := "# Managed by tsid. Removed by `tsid uninstall`.\n" + Directives(bin, e.OS())
+		block := "# Managed by tsid. Removed by `tsid uninstall`.\n" + directives
 		if err := e.WriteFile(MainConfig, []byte(sys.SetBlock(string(main), block)), 0o644); err != nil {
 			return err
 		}

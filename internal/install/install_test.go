@@ -28,6 +28,10 @@ type fakeOS struct {
 	sshdTFail bool
 	sshdAKC   string
 	bins      []string
+
+	sshdAKCUser string
+	userdbHelp  string
+	userBusy    bool
 }
 
 func (f *fakeOS) run(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -43,6 +47,9 @@ func (f *fakeOS) run(ctx context.Context, name string, args ...string) ([]byte, 
 	case strings.HasPrefix(line, "useradd"):
 		f.userExist = true
 	case line == "userdel tsid":
+		if f.userBusy {
+			return []byte("user tsid is currently used by process 1"), errors.New("exit status 8")
+		}
 		f.userExist = false
 	case line == "sshd -t":
 		if f.sshdTFail {
@@ -53,7 +60,13 @@ func (f *fakeOS) run(ctx context.Context, name string, args ...string) ([]byte, 
 		if akc == "" {
 			akc = "none"
 		}
-		return []byte("port 22\nauthorizedkeyscommand " + akc + "\n"), nil
+		akcUser := f.sshdAKCUser
+		if akcUser == "" {
+			akcUser = "none"
+		}
+		return []byte("port 22\nauthorizedkeyscommand " + akc + "\nauthorizedkeyscommanduser " + akcUser + "\n"), nil
+	case line == "userdbctl --help":
+		return []byte(f.userdbHelp), nil
 	case line == "ssh -V":
 		return []byte("OpenSSH_9.6p1 Ubuntu-3ubuntu13, OpenSSL 3.0.13 30 Jan 2024\n"), nil
 	}
@@ -291,7 +304,7 @@ func TestDryRunChangesNothing(t *testing.T) {
 	if f.ran("useradd") || f.ran("systemctl restart") {
 		t.Fatalf("dry run ran commands: %v", f.cmds)
 	}
-	if !strings.Contains(out.String(), "[dry-run] write /etc/ssh/sshd_config.d/50-tsid.conf") {
+	if !strings.Contains(out.String(), "[dry-run] write /etc/ssh/sshd_config.d/10-tsid.conf") {
 		t.Fatalf("dry run output:\n%s", out.String())
 	}
 }
@@ -388,5 +401,78 @@ func TestServerInstallWithSystemdNotRunning(t *testing.T) {
 	}
 	if !f.ran("systemctl enable tsid.service") || f.ran("systemctl daemon-reload") || f.ran("systemctl restart tsid.service") {
 		t.Fatalf("commands: %v", f.cmds)
+	}
+}
+
+func TestServerInstallChainsUserdb(t *testing.T) {
+	const stock = "/usr/bin/userdbctl ssh-authorized-keys %u"
+	const chained = stock + " --chain /usr/local/bin/tsid authorized-keys %u"
+	e, f, _ := newEnv(t, true)
+	f.sshdAKC, f.sshdAKCUser, f.userdbHelp = stock, "root", "  --chain   Chain another command"
+	ctx := context.Background()
+	o := Options{TN: running(), Self: selfBinary(t)}
+	if _, err := Server(ctx, e, o); err != nil {
+		t.Fatal(err)
+	}
+	got := read(t, e, sshd.DropInPath)
+	if !strings.Contains(got, "AuthorizedKeysCommand "+chained+"\n") || !strings.Contains(got, "AuthorizedKeysCommandUser root\n") {
+		t.Fatalf("drop-in:\n%s", got)
+	}
+
+	// Re-running keeps the chain.
+	f.sshdAKC = chained
+	if _, err := Server(ctx, e, o); err != nil {
+		t.Fatal(err)
+	}
+	if again := read(t, e, sshd.DropInPath); again != got {
+		t.Fatalf("drop-in changed on re-install:\n%s", again)
+	}
+}
+
+func TestServerInstallChainsUserdbAddedLater(t *testing.T) {
+	e, f, _ := newEnv(t, true)
+	f.sshdAKC, f.userdbHelp = "/usr/local/bin/tsid authorized-keys %u", "--chain"
+	mustWrite(t, e.P(sshd.DropInDir+"/20-systemd-userdb.conf"),
+		"AuthorizedKeysCommand /usr/bin/userdbctl ssh-authorized-keys %u\nAuthorizedKeysCommandUser root\n")
+	if _, err := Server(context.Background(), e, Options{TN: running(), Self: selfBinary(t)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, e, sshd.DropInPath); !strings.Contains(got, "userdbctl ssh-authorized-keys %u --chain ") {
+		t.Fatalf("drop-in:\n%s", got)
+	}
+}
+
+func TestServerInstallRefusesUnchainableCommand(t *testing.T) {
+	for name, c := range map[string]struct{ akc, user, help string }{
+		"old userdbctl":      {"/usr/bin/userdbctl ssh-authorized-keys %u", "root", "no chaining here"},
+		"userdbctl as other": {"/usr/bin/userdbctl ssh-authorized-keys %u", "nobody", "--chain"},
+		"already chaining":   {"/usr/bin/userdbctl ssh-authorized-keys %u --chain /opt/keys %u", "root", "--chain"},
+		"something else":     {"/opt/keys %u", "root", "--chain"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, f, _ := newEnv(t, true)
+			f.sshdAKC, f.sshdAKCUser, f.userdbHelp = c.akc, c.user, c.help
+			if _, err := Server(context.Background(), e, Options{TN: running(), Self: selfBinary(t)}); err == nil {
+				t.Fatal("install replaced an AuthorizedKeysCommand it cannot keep")
+			}
+			if e.Exists(sshd.DropInPath) {
+				t.Fatal("drop-in written")
+			}
+		})
+	}
+}
+
+func TestUninstallWarnsWhenUserIsInUse(t *testing.T) {
+	e, f, out := newEnv(t, true)
+	ctx := context.Background()
+	if _, err := Server(ctx, e, Options{TN: running(), Self: selfBinary(t)}); err != nil {
+		t.Fatal(err)
+	}
+	f.userBusy = true
+	if err := Uninstall(ctx, e, UninstallOptions{Purge: true}); err != nil {
+		t.Fatalf("a busy account failed the uninstall: %v", err)
+	}
+	if e.Exists(sshd.DropInPath) || !strings.Contains(out.String(), "could not remove the tsid user") {
+		t.Fatalf("output:\n%s", out)
 	}
 }

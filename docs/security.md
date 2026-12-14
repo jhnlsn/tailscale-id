@@ -42,7 +42,11 @@ whatever they give you.
 
 On Linux and FreeBSD the server agent runs as the unprivileged `tsid` user.
 sshd runs `tsid authorized-keys` as the same user; it only reads local state
-and makes no network calls. On SELinux systems, install adds a policy module
+and makes no network calls. Where systemd already looks SSH keys up in user
+records (`userdbctl`, as on Arch Linux), sshd keeps running `userdbctl` as
+root, as systemd configures it, and `userdbctl` then starts
+`tsid authorized-keys`, which switches to the `tsid` user before reading the
+state. On SELinux systems, install adds a policy module
 containing a single file context so sshd may read that state.
 
 The install script and the release host are the root of trust for `curl | sh`.

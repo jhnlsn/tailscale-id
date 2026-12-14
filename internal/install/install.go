@@ -262,7 +262,12 @@ func Uninstall(ctx context.Context, e *sys.Env, o UninstallOptions) error {
 			} else {
 				_, err = e.Exec(ctx, "deluser", "tsid")
 			}
-			errs = append(errs, err)
+			// Something may still be running as tsid, such as a login in
+			// flight. Everything else is gone by now and the account cannot
+			// log in, so this is not a failed uninstall.
+			if err != nil {
+				e.Logf("warning: could not remove the tsid user (%v); remove it once nothing runs as it", err)
+			}
 		}
 	}
 	return errors.Join(errs...)

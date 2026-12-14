@@ -35,6 +35,8 @@ accepted and why anything was rejected.
 - With userspace networking, set `extra_source_addrs`
   ([configuration](configuration.md#userspace-networking)).
 - With SELinux, `tsid doctor` checks the state directory's label.
+- `sshd -T | grep -i authorizedkeyscommand` should name tsid. sshd keeps the
+  first value it reads, so a drop-in that sorts before `10-tsid.conf` wins.
 
 **Host key prompt still appears**
 `ssh -G <host> | grep -i knownhostscommand` should name tsid. Then
