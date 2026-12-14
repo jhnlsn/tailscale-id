@@ -35,10 +35,10 @@ if [ ! -x "$HEADSCALE_BIN" ]; then
 	else
 		got=$(shasum -a 256 "$HEADSCALE_BIN.part" | awk '{ print $1 }')
 	fi
-	[ -n "$want" ] && [ "$want" = "$got" ] || {
+	if [ -z "$want" ] || [ "$want" != "$got" ]; then
 		echo "e2e: checksum mismatch for $hs_name" >&2
 		exit 1
-	}
+	fi
 	chmod +x "$HEADSCALE_BIN.part"
 	mv "$HEADSCALE_BIN.part" "$HEADSCALE_BIN"
 fi

@@ -67,7 +67,7 @@ as_user() { # user command-string
 
 cleanup() {
 	for p in "$W"/*.pid; do
-		[ -f "$p" ] && kill "$(cat "$p")" 2>/dev/null || true
+		if [ -f "$p" ]; then kill "$(cat "$p")" 2>/dev/null || true; fi
 	done
 }
 trap cleanup EXIT
@@ -201,7 +201,7 @@ restart_agent() {
 	elif have_openrc; then
 		rc-service tsid restart >/dev/null || fail "rc-service tsid restart failed"
 	else
-		[ -f "$W/agent.pid" ] && kill "$(cat "$W/agent.pid")" 2>/dev/null || true
+		if [ -f "$W/agent.pid" ]; then kill "$(cat "$W/agent.pid")" 2>/dev/null || true; fi
 		sleep 1
 		start_bg agent su -s /bin/sh tsid -c "exec /usr/local/bin/tsid agent --config /etc/tsid/config.toml"
 	fi
@@ -278,7 +278,7 @@ if grep -q tsid /home/tester/.ssh/config; then fail "client uninstall left the b
 ok "client install and uninstall"
 
 step "uninstall"
-[ -f "$W/agent.pid" ] && kill "$(cat "$W/agent.pid")" 2>/dev/null || true
+if [ -f "$W/agent.pid" ]; then kill "$(cat "$W/agent.pid")" 2>/dev/null || true; fi
 # A user with their own client block: sudo uninstall must remove it without
 # taking the file away from them.
 as_user tester "HOME=/home/tester /usr/local/bin/tsid install --client --user-only --no-wait" || fail "client re-install failed"

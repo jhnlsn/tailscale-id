@@ -28,10 +28,10 @@ if command -v sha256sum >/dev/null 2>&1; then
 else
 	got=$(shasum -a 256 "$out/headscale" | awk '{ print $1 }')
 fi
-[ -n "$want" ] && [ "$want" = "$got" ] || {
+if [ -z "$want" ] || [ "$want" != "$got" ]; then
 	echo "artifacts: checksum mismatch for $hs_name" >&2
 	exit 1
-}
+fi
 chmod +x "$out/headscale"
 
 # A private GOPATH puts the binaries in a known place whether or not this is
