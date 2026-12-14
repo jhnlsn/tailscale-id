@@ -309,9 +309,12 @@ func TestNodeIDMismatch(t *testing.T) {
 func TestUnknownSource(t *testing.T) {
 	h := newHarness(t)
 	h.srvTN.RemovePeer(clientNode.StableID)
-	body, _ := json.Marshal(Request{Proto: Proto, NodeID: clientNode.StableID})
+	body, _ := json.Marshal(Request{Proto: Proto, NodeID: clientNode.StableID, LoginKeys: []LoginKey{{Key: h.loginKey.String()}}})
 	if res, _ := post(t, h, body); res.StatusCode != http.StatusForbidden {
 		t.Fatalf("status %d", res.StatusCode)
+	}
+	if g := h.srv.Grants(); len(g.Pending)+len(g.Nodes) != 0 {
+		t.Fatal("unknown caller left a key")
 	}
 }
 

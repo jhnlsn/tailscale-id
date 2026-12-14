@@ -232,8 +232,12 @@ func TestTailnet(t *testing.T) {
 			}
 			t.Logf("tsid %s:\n%s", c[0], out)
 		}
+		waitFor(t, "agent discovery", 50*time.Second, func() bool {
+			out, err := e.laptop.tsid("status", "--config", "config.toml", "--json")
+			return err == nil && strings.Contains(out, `"agents":{`) && strings.Contains(out, `"status":"online"`)
+		})
 		out, err := e.laptop.tsid("status", "--config", "config.toml")
-		if err != nil || !strings.Contains(out, e.user) {
+		if err != nil || !strings.Contains(out, e.user) || !strings.Contains(out, "Discovered agents") {
 			t.Fatalf("laptop status: %v\n%s", err, out)
 		}
 		t.Logf("laptop status:\n%s", out)

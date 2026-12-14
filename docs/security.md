@@ -16,6 +16,21 @@ add a node) can grant SSH access. Turn on device approval, key expiry and, if
 you want protection from the control plane itself, Tailnet Lock. tsid inherits
 whatever they give you.
 
+## Limiting key submissions
+
+Restrict TCP 7843 and the SSH app capability to the intended internal group.
+Review overlapping grants and ACLs, including wildcard rules. Tailscale
+[documents which devices autogroup:member includes](https://tailscale.com/docs/reference/troubleshooting/grants).
+Use explicit tags for approved service nodes. A successful WhoIs lookup
+identifies the peer and does not independently establish organization membership.
+
+An identified, unexpired peer that can reach the port may submit a key.
+Without a usable grant the server can retain it as pending until expiry.
+A later policy grant can activate it. Discovery only reports server metadata
+and cannot submit or activate keys. For proof that a submitter controls
+the private key, enable `prove_keys` on clients before enabling
+`require_proof` on servers.
+
 ## What tsid enforces
 
 - Keys are accepted only over a direct connection from the node that owns

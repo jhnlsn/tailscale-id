@@ -78,7 +78,7 @@ On an existing fleet, start with shadow mode: [docs/rollout.md](docs/rollout.md)
 
 | Command | What it does |
 |---|---|
-| `tsid status` | Role, heartbeat, peers contacted and what each accepted |
+| `tsid status` | Role, heartbeat, [discovered agents](docs/operations.md#agent-discovery), versions and exchange receipts |
 | `tsid list` | Grants held on a server, host keys held on a client |
 | `tsid why <fingerprint or user>` | Which node has access, through which grant, until when |
 | `tsid doctor` | Check the installation |

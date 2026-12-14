@@ -224,10 +224,11 @@ func (s *Server) allow(key string) bool {
 	return e.lim.Allow()
 }
 
-// Handler returns the HTTP handler for the exchange endpoint.
+// Handler returns the HTTP handler for exchange and discovery.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST "+Path, s.serveExchange)
+	mux.HandleFunc("POST "+Path, s.authenticated(s.serveExchange))
+	mux.HandleFunc("GET "+infoPath, s.authenticated(s.serveInfo))
 	return mux
 }
 
@@ -270,40 +271,47 @@ func evidence(remote string, who *tailnet.WhoIs) *store.Evidence {
 	return e
 }
 
-func (s *Server) serveExchange(w http.ResponseWriter, r *http.Request) {
-	if _, err := netip.ParseAddrPort(r.RemoteAddr); err != nil {
-		s.fail(w, http.StatusForbidden, "unidentifiable source", store.AuditRecord{Evidence: &store.Evidence{RemoteAddr: r.RemoteAddr}})
-		return
-	}
-	// Before the source is known: limit each source address (except
-	// loopback, which tailscaled in userspace mode uses for everyone), then
-	// apply a global limit that protects the LocalAPI. The per-node limit
-	// below is the one well-behaved peers meet.
-	if ap, err := netip.ParseAddrPort(r.RemoteAddr); err == nil && !ap.Addr().Unmap().IsLoopback() && !s.allow("ip:"+ap.Addr().Unmap().String()) {
-		s.Stats.reject("rate limited")
-		writeJSON(w, http.StatusTooManyRequests, ErrorResponse{Error: "rate limited"})
-		return
-	}
-	if !s.allow("*") {
-		s.Stats.reject("rate limited")
-		writeJSON(w, http.StatusTooManyRequests, ErrorResponse{Error: "rate limited"})
-		return
-	}
-	who, err := s.TN.WhoIs(r.Context(), r.RemoteAddr, s.Capability)
-	if err != nil {
-		reason := "source is not a tailnet node"
-		if !errors.Is(err, tailnet.ErrNotFound) {
-			reason = "cannot identify source"
-			s.log().Warn("whois failed", "remote", r.RemoteAddr, "err", err)
+func (s *Server) authenticated(next func(http.ResponseWriter, *http.Request, *tailnet.WhoIs)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+
+		if _, err := netip.ParseAddrPort(r.RemoteAddr); err != nil {
+			s.fail(w, http.StatusForbidden, "unidentifiable source", store.AuditRecord{Evidence: &store.Evidence{RemoteAddr: r.RemoteAddr}})
+			return
 		}
-		s.fail(w, http.StatusForbidden, reason, store.AuditRecord{Evidence: evidence(r.RemoteAddr, nil)})
-		return
+		// Before the source is known: limit each source address (except
+		// loopback, which tailscaled in userspace mode uses for everyone), then
+		// apply a global limit that protects the LocalAPI. The per-node limit
+		// below is the one well-behaved peers meet.
+		if ap, err := netip.ParseAddrPort(r.RemoteAddr); err == nil && !ap.Addr().Unmap().IsLoopback() && !s.allow("ip:"+ap.Addr().Unmap().String()) {
+			s.Stats.reject("rate limited")
+			writeJSON(w, http.StatusTooManyRequests, ErrorResponse{Error: "rate limited"})
+			return
+		}
+		if !s.allow("*") {
+			s.Stats.reject("rate limited")
+			writeJSON(w, http.StatusTooManyRequests, ErrorResponse{Error: "rate limited"})
+			return
+		}
+		who, err := s.TN.WhoIs(r.Context(), r.RemoteAddr, s.Capability)
+		if err != nil {
+			reason := "source is not a tailnet node"
+			if !errors.Is(err, tailnet.ErrNotFound) {
+				reason = "cannot identify source"
+				s.log().Warn("whois failed", "remote", r.RemoteAddr, "err", err)
+			}
+			s.fail(w, http.StatusForbidden, reason, store.AuditRecord{Evidence: evidence(r.RemoteAddr, nil)})
+			return
+		}
+		if !s.allow("node:" + who.Node.StableID) {
+			s.Stats.reject("rate limited")
+			writeJSON(w, http.StatusTooManyRequests, ErrorResponse{Error: "rate limited"})
+			return
+		}
+		next(w, r, who)
 	}
-	if !s.allow("node:" + who.Node.StableID) {
-		s.Stats.reject("rate limited")
-		writeJSON(w, http.StatusTooManyRequests, ErrorResponse{Error: "rate limited"})
-		return
-	}
+}
+
+func (s *Server) serveExchange(w http.ResponseWriter, r *http.Request, who *tailnet.WhoIs) {
 	ev := evidence(r.RemoteAddr, who)
 	base := store.AuditRecord{Node: who.Node.StableID, Name: who.Node.ShortName, Evidence: ev}
 
@@ -647,7 +655,7 @@ func (s *Server) applyRecheckLocked(r recheck, now time.Time) (GrantEvent, bool)
 	return event, true
 }
 
-// Serve runs an HTTP server for the exchange endpoint on ln until ctx ends.
+// Serve runs an HTTP server for exchange and discovery on ln until ctx ends.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	hs := &http.Server{
 		Handler:           s.Handler(),

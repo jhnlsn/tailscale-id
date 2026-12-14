@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -183,6 +184,31 @@ func cmdStatus(ctx context.Context, args []string) error {
 			staleNote(grants.Heartbeat, now, cfg.HeartbeatMaxAge.Duration), len(grants.Nodes))
 	}
 	fmt.Printf("\nclient heartbeat: %s\nhost keys held:   %d server(s)\n", ago(hosts.Heartbeat, now), len(hosts.Hosts))
+	if len(hosts.Agents) > 0 {
+		fmt.Println("\nDiscovered agents (cached):")
+		tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "  SERVER\tVERSION\tSTATUS\tLAST SEEN\tLAST EXCHANGE")
+		ids := make([]string, 0, len(hosts.Agents))
+		for id := range hosts.Agents {
+			ids = append(ids, id)
+		}
+		sort.Slice(ids, func(i, j int) bool { return hosts.Agents[ids[i]].Name < hosts.Agents[ids[j]].Name })
+		for _, id := range ids {
+			a := hosts.Agents[id]
+			var last time.Time
+			if r := hosts.Receipts[id]; r != nil {
+				if r.Error == "" {
+					last = r.Time
+				} else if r.LastSuccess != nil {
+					last = r.LastSuccess.Time
+				}
+			}
+			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\n", a.Name, a.Version, a.Status, ago(a.LastSeen, now), ago(last, now))
+		}
+		if err := tw.Flush(); err != nil {
+			return err
+		}
+	}
 	if len(hosts.Receipts) == 0 {
 		fmt.Println("\nNo exchanges yet. Clients contact online peers tagged", strings.Join(cfg.Targets, ", "))
 		return nil

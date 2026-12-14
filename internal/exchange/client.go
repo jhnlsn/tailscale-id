@@ -121,7 +121,8 @@ func (c *Client) ensure() {
 			d := &net.Dialer{Timeout: 5 * time.Second}
 			tr.DialContext = d.DialContext
 		}
-		c.http = &http.Client{Transport: tr, Timeout: 15 * time.Second}
+		c.http = &http.Client{Transport: tr, Timeout: 15 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 }
 

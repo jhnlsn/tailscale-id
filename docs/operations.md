@@ -3,6 +3,26 @@
 Start with `tsid doctor`, then `tsid status` on the client and `tsid why` on
 the server.
 
+## Agent discovery
+
+Every agent checks visible online peers on the configured exchange port
+(default TCP 7843) with a read-only `GET /v1/info`. Only servers answer.
+The client checks the returned stable node ID against its network map and
+local Tailscale identity lookup. Only peers matching `targets` receive login
+keys. Older servers can still exchange keys without supporting discovery.
+
+`tsid status` shows previously verified servers. `online` means the last
+probe succeeded, `offline` reflects the network map, and `unreachable` means
+a later probe failed. Check the last-seen time and client heartbeat for
+freshness. Last exchange records the last successful protocol exchange,
+even when the server rejected all keys. See receipts for access decisions.
+JSON output includes `hosts.agents` keyed by stable node ID when populated.
+
+Discovery runs on network changes and periodic syncs, checking up to eight
+peers per pass. Successful probes refresh after 15 minutes. Failed probes
+retry after 30 seconds with exponential backoff up to five minutes. Removed
+and expired peers disappear on the next discovery pass.
+
 ## Behaviour under failure
 
 | Situation | What happens |

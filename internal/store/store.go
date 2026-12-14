@@ -87,8 +87,18 @@ type Rejected struct {
 	Reason string `json:"reason"`
 }
 
+// Agent is observational only. It never supplies keys or grants.
+type Agent struct {
+	Name     string    `json:"name"`
+	Version  string    `json:"version"`
+	Protocol int       `json:"protocol"`
+	Status   string    `json:"status"`
+	LastSeen time.Time `json:"last_seen"`
+}
+
 // Hosts is the client state file.
 type Hosts struct {
+	Agents    map[string]Agent      `json:"agents,omitempty"`
 	Schema    int                   `json:"schema"`
 	Heartbeat time.Time             `json:"heartbeat"`
 	Hosts     map[string]*HostEntry `json:"hosts"`

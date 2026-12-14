@@ -145,7 +145,19 @@ func (a *Agent) Run(ctx context.Context) error {
 	syncT := time.NewTicker(tick)
 	defer syncT.Stop()
 
+	// Discovery must never delay grant rechecks or heartbeats.
+	discover := make(chan struct{}, 1)
+	done := make(chan struct{})
+	go func() { defer close(done); a.Client.RunDiscovery(ctx, discover) }()
+	defer func() { <-done }()
+	wakeDiscovery := func() {
+		select {
+		case discover <- struct{}{}:
+		default:
+		}
+	}
 	a.onNetmapChange(ctx, true)
+	wakeDiscovery()
 	for {
 		select {
 		case <-ctx.Done():
@@ -166,9 +178,11 @@ func (a *Agent) Run(ctx context.Context) error {
 				}
 			}
 			a.onNetmapChange(ctx, false)
+			wakeDiscovery()
 		case <-recheck.C:
 			a.recheck(ctx)
 		case <-syncT.C:
+			wakeDiscovery()
 			if err := a.Client.Sync(ctx, false); err != nil {
 				a.Log.Warn("client sync", "err", err)
 			}
