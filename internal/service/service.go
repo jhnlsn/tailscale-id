@@ -1,5 +1,5 @@
 // Package service installs tsid's agent under the platform's service
-// manager: systemd (system and user units), OpenRC, or launchd.
+// manager: systemd, OpenRC, FreeBSD rc.d or launchd.
 package service
 
 import (
@@ -59,8 +59,8 @@ func Detect(e *sys.Env) Kind {
 	return None
 }
 
-// SystemdSystemUnit is the server unit.
-func SystemdSystemUnit(bin, configPath string) string {
+// SystemdSystemUnit starts the peer under the login account.
+func SystemdSystemUnit(bin, configPath, login, home string) string {
 	return fmt.Sprintf(`# Managed by tsid. Removed by "tsid uninstall".
 [Unit]
 Description=tsid SSH key distribution agent
@@ -69,13 +69,11 @@ After=tailscaled.service network-online.target
 Wants=tailscaled.service network-online.target
 
 [Service]
-User=tsid
-Group=tsid
+User=%s
 ExecStart=%s agent --config %s
 Restart=always
 RestartSec=5
-StateDirectory=tsid
-StateDirectoryMode=0755
+ReadWritePaths=/var/lib/tsid %q
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes
@@ -93,35 +91,18 @@ SystemCallArchitectures=native
 
 [Install]
 WantedBy=multi-user.target
-`, bin, configPath)
+`, login, bin, configPath, strings.ReplaceAll(filepath.Join(home, ".ssh", "tsid"), "%", "%%"))
 }
 
-// SystemdUserUnit is the per-user client unit.
-func SystemdUserUnit(bin, configPath string) string {
-	return fmt.Sprintf(`# Managed by tsid. Removed by "tsid uninstall".
-[Unit]
-Description=tsid SSH key distribution agent (client)
-Documentation=https://github.com/jhnlsn/tailscale-id
-
-[Service]
-ExecStart=%s agent --config %q
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-`, bin, configPath)
-}
-
-// OpenRCScript is the server init script for Alpine and other OpenRC systems.
-func OpenRCScript(bin, configPath string) string {
+// OpenRCScript is the peer init script for Alpine and other OpenRC systems.
+func OpenRCScript(bin, configPath, login string) string {
 	return fmt.Sprintf(`#!/sbin/openrc-run
 # Managed by tsid. Removed by "tsid uninstall".
 name="tsid"
 description="tsid SSH key distribution agent"
 command="%s"
 command_args="agent --config %s"
-command_user="tsid:tsid"
+command_user="%s"
 supervisor="supervise-daemon"
 respawn_delay=5
 output_log="/var/log/tsid.log"
@@ -133,15 +114,14 @@ depend() {
 }
 
 start_pre() {
-	checkpath --directory --mode 0755 --owner tsid:tsid /var/lib/tsid
-	checkpath --file --mode 0640 --owner tsid:tsid /var/log/tsid.log
+	checkpath --file --mode 0640 --owner %s /var/log/tsid.log
 }
-`, bin, configPath)
+`, bin, configPath, login, login)
 }
 
-// RCScript is the server rc.d script for FreeBSD. daemon(8) supervises the
+// RCScript is the peer rc.d script for FreeBSD. daemon(8) supervises the
 // agent and restarts it if it exits.
-func RCScript(bin, configPath string) string {
+func RCScript(bin, configPath, login string) string {
 	return fmt.Sprintf(`#!/bin/sh
 # Managed by tsid. Removed by "tsid uninstall".
 # PROVIDE: tsid
@@ -156,28 +136,28 @@ rcvar="tsid_enable"
 
 pidfile="/var/run/tsid.pid"
 command="/usr/sbin/daemon"
-command_args="-r -R 5 -P ${pidfile} -u tsid -o /var/log/tsid.log %s agent --config %s"
+command_args="-r -R 5 -P ${pidfile} -u %s -o /var/log/tsid.log %s agent --config %s"
 
 start_precmd="tsid_prestart"
 tsid_prestart()
 {
-	install -d -o tsid -g tsid -m 0755 /var/db/tsid
-	install -o tsid -g tsid -m 0640 /dev/null /var/log/tsid.log.new && rm -f /var/log/tsid.log.new
-	touch /var/log/tsid.log && chown tsid:tsid /var/log/tsid.log
+	touch /var/log/tsid.log && chown %s /var/log/tsid.log
 }
 
 load_rc_config $name
 run_rc_command "$1"
-`, bin, configPath)
+`, login, bin, configPath, login)
 }
 
 // LaunchdPlist renders a launchd job.
-func LaunchdPlist(bin, configPath, logPath string) string {
+func LaunchdPlist(bin, configPath, logPath, login string) string {
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Managed by tsid. Removed by "tsid uninstall". -->
 <plist version="1.0">
 <dict>
+	<key>UserName</key>
+	<string>%s</string>
 	<key>Label</key>
 	<string>%s</string>
 	<key>ProgramArguments</key>
@@ -199,7 +179,7 @@ func LaunchdPlist(bin, configPath, logPath string) string {
 	<string>%s</string>
 </dict>
 </plist>
-`, Label, xmlEscape(bin), xmlEscape(configPath), xmlEscape(logPath), xmlEscape(logPath))
+`, xmlEscape(login), Label, xmlEscape(bin), xmlEscape(configPath), xmlEscape(logPath), xmlEscape(logPath))
 }
 
 func xmlEscape(s string) string {
@@ -216,11 +196,11 @@ var ErrNoManager = errors.New("no supported service manager found (systemd, Open
 var ErrNotRunning = errors.New("systemd is not running")
 
 // InstallSystem installs and (re)starts the system service.
-func InstallSystem(ctx context.Context, e *sys.Env, bin, configPath string) (Kind, error) {
+func InstallSystem(ctx context.Context, e *sys.Env, bin, configPath, login, home string) (Kind, error) {
 	k := Detect(e)
 	switch k {
 	case Systemd:
-		if err := e.WriteFile(SystemdSystemPath, []byte(SystemdSystemUnit(bin, configPath)), 0o644); err != nil {
+		if err := e.WriteFile(SystemdSystemPath, []byte(SystemdSystemUnit(bin, configPath, login, home)), 0o644); err != nil {
 			return k, err
 		}
 		// Image builds, chroots and containers have systemctl but no running
@@ -241,7 +221,7 @@ func InstallSystem(ctx context.Context, e *sys.Env, bin, configPath string) (Kin
 		_, err := e.Exec(ctx, "systemctl", "restart", SystemdUnit)
 		return k, err
 	case OpenRC:
-		if err := e.WriteFile(OpenRCPath, []byte(OpenRCScript(bin, configPath)), 0o755); err != nil {
+		if err := e.WriteFile(OpenRCPath, []byte(OpenRCScript(bin, configPath, login)), 0o755); err != nil {
 			return k, err
 		}
 		if _, err := e.Exec(ctx, "rc-update", "add", "tsid", "default"); err != nil {
@@ -250,7 +230,7 @@ func InstallSystem(ctx context.Context, e *sys.Env, bin, configPath string) (Kin
 		_, err := e.Exec(ctx, "rc-service", "tsid", "restart")
 		return k, err
 	case RCd:
-		if err := e.WriteFile(RCPath, []byte(RCScript(bin, configPath)), 0o755); err != nil {
+		if err := e.WriteFile(RCPath, []byte(RCScript(bin, configPath, login)), 0o755); err != nil {
 			return k, err
 		}
 		if _, err := e.Exec(ctx, "sysrc", "tsid_enable=YES"); err != nil {
@@ -259,7 +239,7 @@ func InstallSystem(ctx context.Context, e *sys.Env, bin, configPath string) (Kin
 		_, err := e.Exec(ctx, "service", "tsid", "restart")
 		return k, err
 	case Launchd:
-		if err := e.WriteFile(LaunchDaemonPath, []byte(LaunchdPlist(bin, configPath, "/var/log/tsid.log")), 0o644); err != nil {
+		if err := e.WriteFile(LaunchDaemonPath, []byte(LaunchdPlist(bin, configPath, "/var/log/tsid.log", login)), 0o644); err != nil {
 			return k, err
 		}
 		_, _ = e.Exec(ctx, "launchctl", "bootout", "system/"+Label) // ignore: may not be loaded
@@ -311,41 +291,6 @@ func UserPath(goos, home string) string {
 		return filepath.Join(home, "Library", "LaunchAgents", Label+".plist")
 	}
 	return filepath.Join(home, ".config", "systemd", "user", SystemdUnit)
-}
-
-// InstallUser installs and starts the per-user client service. It reports
-// whether a service manager took it; when not, the caller tells the user
-// to run `tsid agent` themselves.
-func InstallUser(ctx context.Context, e *sys.Env, bin, configPath, home, logPath string) (bool, error) {
-	p := UserPath(e.OS(), home)
-	if e.OS() == "darwin" {
-		if err := e.WriteFile(p, []byte(LaunchdPlist(bin, configPath, logPath)), 0o644); err != nil {
-			return false, err
-		}
-		domain := "gui/" + strconv.Itoa(os.Getuid())
-		_, _ = e.Exec(ctx, "launchctl", "bootout", domain+"/"+Label)
-		if _, err := e.Exec(ctx, "launchctl", "bootstrap", domain, p); err != nil {
-			return false, err
-		}
-		return true, nil
-	}
-	if !e.Have("systemctl") {
-		return false, nil
-	}
-	if _, err := e.Query(ctx, "systemctl", "--user", "show-environment"); err != nil {
-		return false, nil // no user manager (e.g. SSH session without lingering)
-	}
-	if err := e.WriteFile(p, []byte(SystemdUserUnit(bin, configPath)), 0o644); err != nil {
-		return false, err
-	}
-	if _, err := e.Exec(ctx, "systemctl", "--user", "daemon-reload"); err != nil {
-		return false, err
-	}
-	if _, err := e.Exec(ctx, "systemctl", "--user", "enable", SystemdUnit); err != nil {
-		return false, err
-	}
-	_, err := e.Exec(ctx, "systemctl", "--user", "restart", SystemdUnit)
-	return err == nil, err
 }
 
 // RemoveUser stops and removes the per-user client service.

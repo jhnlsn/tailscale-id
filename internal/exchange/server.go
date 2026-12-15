@@ -38,11 +38,12 @@ type GrantEvent struct {
 
 // Server holds the grants this node has accepted and answers exchanges.
 type Server struct {
-	LocalUser  string // Personal mode: the receiving machine chooses this login.
-	TN         tailnet.Client
-	Capability string
-	GrantTTL   time.Duration
-	StatePath  string
+	PolicyAccount string // Limit app grants to the installed login.
+	LocalUser     string // Personal mode: the receiving machine chooses this login.
+	TN            tailnet.Client
+	Capability    string
+	GrantTTL      time.Duration
+	StatePath     string
 	// StateMode is the state file's permission bits (default 0640). macOS
 	// uses 0644 because sshd runs the command as nobody there.
 	StateMode os.FileMode
@@ -141,7 +142,7 @@ func (s *Server) Load() error {
 				continue
 			}
 			// Never carry approvals between personal and policy mode.
-			if (ng.OwnerID != 0) != (s.LocalUser != "") || (s.LocalUser != "" && ng.Account != s.LocalUser) {
+			if (s.PolicyAccount != "" && ng.Account != s.PolicyAccount) || (ng.OwnerID != 0) != (s.LocalUser != "") || (s.LocalUser != "" && ng.Account != s.LocalUser) {
 				delete(entries, id)
 			}
 		}
@@ -363,6 +364,9 @@ func (s *Server) serveExchange(w http.ResponseWriter, r *http.Request, who *tail
 			s.fail(w, http.StatusForbidden, "personal exchange requires the same Tailscale owner and no destination account", base)
 			return
 		}
+	} else if s.PolicyAccount != "" && req.Account != s.PolicyAccount {
+		s.fail(w, http.StatusForbidden, "account is not the configured login", base)
+		return
 	} else if !policy.ValidUser(req.Account) {
 		s.fail(w, http.StatusBadRequest, "missing or invalid publishing account", base)
 		return

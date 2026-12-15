@@ -241,12 +241,13 @@ restart_agent() {
 	else
 		if [ -f "$W/agent.pid" ]; then kill "$(cat "$W/agent.pid")" 2>/dev/null || true; fi
 		sleep 1
-		start_bg agent su -s /bin/sh tsid -c "exec /usr/local/bin/tsid agent --config /etc/tsid/config.toml"
+		start_bg agent su -s /bin/sh tester -c "exec /usr/local/bin/tsid agent --config /etc/tsid/config.toml"
 	fi
 }
 
-step "install --server --shadow"
-sh "$ART/install.sh" --server --shadow || fail "shadow install failed"
+export SUDO_USER=tester
+step "peer install in shadow mode"
+sh "$ART/install.sh" --policy --shadow || fail "shadow install failed"
 [ "$(effective_akc)" = "$baseline_akc" ] || fail "shadow mode wired sshd"
 allow_loopback
 start_bg client su -s /bin/sh tester -c "exec /usr/local/bin/tsid agent --config $L/config.toml"
@@ -254,8 +255,8 @@ wait_for 60 "grant in shadow mode" authorized
 if login web true 2>/dev/null; then fail "login worked in shadow mode"; fi
 ok "shadow mode collects grants and leaves sshd alone"
 
-step "install --server"
-sh "$ART/install.sh" --server || fail "install failed"
+step "peer install"
+sh "$ART/install.sh" || fail "install failed"
 case $(effective_akc) in
 *"/usr/local/bin/tsid authorized-keys %u") ;;
 *) fail "AuthorizedKeysCommand not active: $(effective_akc)" ;;
@@ -278,9 +279,9 @@ elif have_openrc; then
 	rc-service tsid status >/dev/null || fail "the OpenRC service is not started"
 fi
 if have_systemd || have_openrc; then
-	[ "$(ps -o user,args | awk '/[t]sid agent --config .etc/ { print $1 }' | head -n 1)" = tsid ] ||
-		[ "$(ps -C tsid -o user=,args= 2>/dev/null | awk '/--config .etc/ { print $1 }' | head -n 1)" = tsid ] ||
-		fail "the service does not run as the tsid user"
+	[ "$(ps -o user,args | awk '/[t]sid agent --config .etc/ { print $1 }' | head -n 1)" = tester ] ||
+		[ "$(ps -C tsid -o user=,args= 2>/dev/null | awk '/--config .etc/ { print $1 }' | head -n 1)" = tester ] ||
+		fail "the service does not run as tester"
 fi
 [ ! -e /home/tester/.ssh/authorized_keys ] || fail "test is meaningless: tester has a static authorized_keys"
 wait_for 60 "login through AuthorizedKeysCommand" login web true
@@ -291,9 +292,13 @@ ok "ssh login through AuthorizedKeysCommand, strict host key checking, no static
 wait_for 30 "a passing doctor" /usr/local/bin/tsid doctor
 /usr/local/bin/tsid doctor || fail "doctor reports a failure"
 
-step "server-role ssh client configuration"
-ssh -G web 2>/dev/null | grep -qi '^knownhostscommand /usr/local/bin/tsid' || fail "system ssh_config does not use tsid"
-ok "ssh uses tsid known-hosts system-wide"
+step "only the installing login has a dedicated SSH identity"
+as_user tester "ssh -G web 2>/dev/null" | grep -qi '^knownhostscommand /usr/local/bin/tsid' || fail "missing user SSH configuration"
+if ssh -G web 2>/dev/null | grep -qi '^knownhostscommand /usr/local/bin/tsid'; then fail "modified root SSH configuration"; fi
+[ "$(stat -c '%U %a' /home/tester/.ssh/tsid/id_ed25519)" = "tester 600" ] || fail "incorrect identity ownership"
+[ ! -f /home/tester/.config/systemd/user/tsid.service ] || fail "duplicate agent"
+grep -q '^policy_only = true' /etc/tsid/config.toml || fail "reinstall lost explicit policy"
+ok "one peer, scoped to tester"
 
 step "a long-running session survives re-install and uninstall"
 # Run in the background; it must still be alive at the end.
@@ -303,7 +308,7 @@ sleep 3
 kill -0 "$session" 2>/dev/null || fail "long session did not start: $(cat "$W/session.log")"
 
 step "re-run the installer (upgrade in place)"
-sh "$ART/install.sh" --server || fail "re-install failed"
+sh "$ART/install.sh" || fail "re-install failed"
 grep -q '^extra_source_addrs' /etc/tsid/config.toml || fail "re-install overwrote the config"
 have_systemd || restart_agent
 wait_for 60 "login after re-install" login web true
@@ -320,19 +325,8 @@ kill -HUP "$(cat "$W/headscale.pid")"
 wait_for 30 "re-grant" login web true
 ok "removing the grant revokes access; adding it back restores it"
 
-step "client install and uninstall for a user"
-as_user tester "HOME=/home/tester /usr/local/bin/tsid install --client --user-only --no-wait" || fail "client install failed"
-grep -q KnownHostsCommand /home/tester/.ssh/config || fail "no block in ~/.ssh/config"
-[ -f /home/tester/.config/tsid/config.toml ] || fail "no client config written"
-as_user tester "HOME=/home/tester /usr/local/bin/tsid uninstall" || fail "client uninstall failed"
-if grep -q tsid /home/tester/.ssh/config; then fail "client uninstall left the block"; fi
-ok "client install and uninstall"
-
 step "uninstall"
 if [ -f "$W/agent.pid" ]; then kill "$(cat "$W/agent.pid")" 2>/dev/null || true; fi
-# A user with their own client block: sudo uninstall must remove it without
-# taking the file away from them.
-as_user tester "HOME=/home/tester /usr/local/bin/tsid install --client --user-only --no-wait" || fail "client re-install failed"
 SUDO_USER=tester SUDO_UID=$(id -u tester) sh "$ART/install.sh" --uninstall --purge || fail "uninstall failed"
 if grep -q tsid /home/tester/.ssh/config; then fail "sudo uninstall left the user's block"; fi
 [ "$(stat -c '%U' /home/tester/.ssh/config)" = tester ] || fail "sudo uninstall took ownership of ~/.ssh/config"

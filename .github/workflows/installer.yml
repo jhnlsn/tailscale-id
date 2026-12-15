@@ -119,5 +119,5 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sh scripts/install.sh --dry-run --client --version v0.0.0
-      - run: sudo sh scripts/install.sh --dry-run --server --version v0.0.0
+      - run: sh scripts/install.sh --dry-run --version v0.0.0
+      - run: sudo sh scripts/install.sh --dry-run --version v0.0.0

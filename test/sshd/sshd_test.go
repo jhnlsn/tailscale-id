@@ -66,6 +66,9 @@ func setup(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	e := &env{t: t, dir: t.TempDir(), user: u.Username}
+	if err := os.WriteFile(filepath.Join(e.dir, "config.toml"), []byte(fmt.Sprintf("local_user = %q\n", u.Username)), 0600); err != nil {
+		t.Fatal(err)
+	}
 	e.tsid = filepath.Join(e.dir, "tsid")
 	if out, err := exec.Command("go", "build", "-o", e.tsid, "../../cmd/tsid").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
@@ -115,7 +118,7 @@ func (e *env) writeHosts(heartbeat time.Time, key sshkeys.Key) {
 // renderAuthorizedKeys runs `tsid authorized-keys` exactly as sshd would and
 // stores its output where the test sshd reads it.
 func (e *env) renderAuthorizedKeys() string {
-	cmd := exec.Command(e.tsid, "authorized-keys", "--config", filepath.Join(e.dir, "none.toml"), "--state-dir", e.dir, e.user)
+	cmd := exec.Command(e.tsid, "authorized-keys", "--config", filepath.Join(e.dir, "config.toml"), "--state-dir", e.dir, e.user)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -273,5 +276,22 @@ func TestSshdAcceptsDropIn(t *testing.T) {
 	}
 	if v := sshd.Effective(string(out), "authorizedkeyscommand"); !sshd.IsOurs(v, "/usr/local/bin/tsid") {
 		t.Fatalf("effective AuthorizedKeysCommand %q", v)
+	}
+}
+
+func TestHelperRequiresConfiguredLogin(t *testing.T) {
+	e := setup(t)
+	e.user = "another"
+	e.writeGrants(time.Now(), []netip.Addr{netip.MustParseAddr("100.64.0.1")}, nil)
+	for _, cfg := range []string{"local_user = \"alice\"\n", "bad config", ""} {
+		path := filepath.Join(e.dir, "config.toml")
+		if cfg == "" {
+			os.Remove(path)
+		} else if err := os.WriteFile(path, []byte(cfg), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.renderAuthorizedKeys(); got != "" {
+			t.Fatalf("trusted account in writable grant cache with config %q", cfg)
+		}
 	}
 }

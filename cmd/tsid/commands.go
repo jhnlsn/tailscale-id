@@ -36,7 +36,7 @@ import (
 
 func cmdAgent(ctx context.Context, args []string) error {
 	fs := newFlags("agent", "[--config path] [--debug]")
-	cfgPath := fs.String("config", "", "config file (default: system config for root, else ~/.config/tsid/config.toml)")
+	cfgPath := fs.String("config", "", "config file (default: installed peer configuration)")
 	debug := fs.Bool("debug", false, "debug logging")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -44,6 +44,21 @@ func cmdAgent(ctx context.Context, args []string) error {
 	cfg, path, err := resolveConfig(*cfgPath)
 	if err != nil {
 		return err
+	}
+	if _, err := os.Stat(path); err != nil {
+		return fmt.Errorf("peer configuration missing: %w; run sudo tsid install", err)
+	}
+	if cfg.Role == config.Peer {
+		u, err := user.Current()
+		if err != nil || os.Geteuid() == 0 || u.Username != cfg.LocalUser {
+			return fmt.Errorf("run the agent as %s", cfg.LocalUser)
+		}
+		// Service managers need not set HOME (notably rc.d and launchd).
+		if path == config.SystemConfigPath {
+			if err := os.Setenv("HOME", u.HomeDir); err != nil {
+				return err
+			}
+		}
 	}
 	level := slog.LevelInfo
 	if *debug {
@@ -73,10 +88,13 @@ func cmdAuthorizedKeys(ctx context.Context, args []string) error {
 		fmt.Fprintf(os.Stderr, "tsid: %v; authorizing no keys\n", err)
 		return nil
 	}
-	cfg, err := config.Load(*cfgPath, config.RoleServer, "")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "tsid: %v; using defaults\n", err)
-		cfg = config.Default(config.RoleServer, "")
+	// This check must be independent of the user-writable grant cache.
+	if _, err := os.Stat(*cfgPath); err != nil {
+		return nil
+	}
+	cfg, err := config.Load(*cfgPath, config.Peer, "")
+	if err != nil || cfg.Role == config.RoleClient || (cfg.LocalUser != "" && cfg.LocalUser != user) {
+		return nil
 	}
 	if *stateDir != "" {
 		cfg.StateDir = *stateDir
@@ -94,18 +112,19 @@ func cmdAuthorizedKeys(ctx context.Context, args []string) error {
 	return nil
 }
 
-// clientStateDirs lists every client state directory known-hosts reads:
-// the system one (servers) and the invoking user's.
+// A peer's host cache is trusted only by the account that maintains it.
 func clientStateDirs(cfgPath string) ([]string, time.Duration) {
-	dirs := []string{config.SystemStateDir}
-	maxAge := 24 * time.Hour
-	if cfg, _, err := resolveConfig(cfgPath); err == nil {
-		if cfg.StateDir != config.SystemStateDir {
-			dirs = append(dirs, cfg.StateDir)
-		}
-		maxAge = cfg.GrantTTL.Duration
+	cfg, _, err := resolveConfig(cfgPath)
+	if err != nil {
+		return nil, 0
 	}
-	return dirs, maxAge
+	if cfg.Role == config.Peer {
+		u, err := user.Current()
+		if err != nil || u.Username != cfg.LocalUser {
+			return nil, 0
+		}
+	}
+	return []string{cfg.StateDir}, cfg.GrantTTL.Duration
 }
 
 func cmdKnownHosts(ctx context.Context, args []string) error {
@@ -160,7 +179,7 @@ func cmdStatus(ctx context.Context, args []string) error {
 		return err
 	}
 	var grants *store.Grants
-	if cfg.Role == config.RoleServer {
+	if cfg.Role != config.RoleClient {
 		grants, _ = store.LoadGrants(filepath.Join(cfg.StateDir, store.GrantsFile))
 	}
 	hosts, err := store.LoadHosts(filepath.Join(cfg.StateDir, store.HostsFile))
@@ -169,13 +188,13 @@ func cmdStatus(ctx context.Context, args []string) error {
 	}
 	if *asJSON {
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{
-			"version": version.Version, "role": cfg.Role, "config": path, "shadow": cfg.Shadow,
+			"version": version.Version, "local_user": cfg.LocalUser, "policy_only": cfg.PolicyOnly, "config": path, "shadow": cfg.Shadow,
 			"state_dir": cfg.StateDir, "grants": grants, "hosts": hosts,
 		})
 	}
 	now := time.Now()
-	fmt.Printf("%s\nrole:       %s%s\nconfig:     %s\nstate:      %s\ncapability: %s\ntargets:    %s\n",
-		version.String(), cfg.Role, map[bool]string{true: " (shadow mode)"}[cfg.Shadow], path, cfg.StateDir,
+	fmt.Printf("%s\nlogin:      %s%s\nconfig:     %s\nstate:      %s\ncapability: %s\ntargets:    %s\n",
+		version.String(), orDash(cfg.LocalUser), map[bool]string{true: " (shadow mode)"}[cfg.Shadow], path, cfg.StateDir,
 		cfg.Capability, strings.Join(cfg.Targets, ", "))
 	if st, err := tailnet.NewLocal(cfg.Socket).Status(ctx); err == nil {
 		fmt.Printf("tailscale:  %s as %s\n", st.BackendState, st.Self.ShortName)
@@ -183,14 +202,14 @@ func cmdStatus(ctx context.Context, args []string) error {
 		fmt.Printf("tailscale:  unreachable (%v)\n", err)
 	}
 	if grants != nil {
-		fmt.Printf("\nserver heartbeat: %s%s\ngrants held:      %d account grant(s)\n", ago(grants.Heartbeat, now),
+		fmt.Printf("\ngrant heartbeat:  %s%s\ngrants held:      %d account grant(s)\n", ago(grants.Heartbeat, now),
 			staleNote(grants.Heartbeat, now, cfg.HeartbeatMaxAge.Duration), len(grants.Nodes))
 	}
-	fmt.Printf("\nclient heartbeat: %s\nhost keys held:   %d server(s)\n", ago(hosts.Heartbeat, now), len(hosts.Hosts))
+	fmt.Printf("\nhost heartbeat:   %s\nhost keys held:   %d peer(s)\n", ago(hosts.Heartbeat, now), len(hosts.Hosts))
 	if len(hosts.Agents) > 0 {
 		fmt.Println("\nDiscovered agents (cached):")
 		tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(tw, "  SERVER\tVERSION\tSTATUS\tLAST SEEN\tLAST EXCHANGE")
+		fmt.Fprintln(tw, "  PEER\tVERSION\tSTATUS\tLAST SEEN\tLAST EXCHANGE")
 		ids := make([]string, 0, len(hosts.Agents))
 		for id := range hosts.Agents {
 			ids = append(ids, id)
@@ -213,12 +232,12 @@ func cmdStatus(ctx context.Context, args []string) error {
 		}
 	}
 	if len(hosts.Receipts) == 0 {
-		fmt.Println("\nNo exchanges yet. Clients contact online peers matching", strings.Join(cfg.Targets, ", "))
+		fmt.Println("\nNo exchanges yet. Looking for online peers matching", strings.Join(cfg.Targets, ", "))
 		return nil
 	}
-	fmt.Println("\nReceipts (last exchange with each server):")
+	fmt.Println("\nReceipts (last exchange with each peer):")
 	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "  SERVER\tWHEN\tUSERS\tKEYS\tNOTES")
+	fmt.Fprintln(tw, "  PEER\tWHEN\tUSERS\tKEYS\tNOTES")
 	for _, r := range sortedReceipts(hosts) {
 		notes := r.Error
 		if prev := r.LastSuccess; prev != nil {
@@ -261,7 +280,7 @@ func cmdList(ctx context.Context, args []string) error {
 	}
 	now := time.Now()
 	var grants *store.Grants
-	if cfg.Role == config.RoleServer {
+	if cfg.Role != config.RoleClient {
 		if grants, err = store.LoadGrants(filepath.Join(cfg.StateDir, store.GrantsFile)); err != nil {
 			return err
 		}
@@ -290,8 +309,8 @@ func cmdList(ctx context.Context, args []string) error {
 		}
 		fmt.Fprintln(tw)
 	}
-	fmt.Fprintln(tw, "HOST KEYS (servers this node trusts)")
-	fmt.Fprintln(tw, "SERVER\tNAMES\tKEY")
+	fmt.Fprintln(tw, "HOST KEYS (peers this node trusts)")
+	fmt.Fprintln(tw, "PEER\tNAMES\tKEY")
 	for _, e := range hosts.SortedHosts() {
 		for _, k := range e.HostKeys {
 			first := e.StableID
@@ -346,7 +365,11 @@ func cmdWhy(ctx context.Context, args []string) error {
 				}
 				fmt.Printf("  may log in:  %s (%s)\n", u, opts)
 			}
-			fmt.Printf("  because:     the node holds capability %s in the tailnet policy file\n", cfg.Capability)
+			if n.OwnerID != 0 {
+				fmt.Println("  because:     both devices have the same Tailscale owner")
+			} else {
+				fmt.Printf("  because:     the node holds capability %s in the tailnet policy file\n", cfg.Capability)
+			}
 			fmt.Printf("  first seen:  %s\n  refreshed:   %s by the node's own exchange\n  re-checked:  %s against tailscaled\n  expires:     %s (in %s) unless refreshed\n",
 				n.FirstSeen.Local().Format(time.RFC3339), ago(n.Refreshed, now), ago(n.Rechecked, now),
 				n.Expires.Local().Format(time.RFC3339), n.Expires.Sub(now).Round(time.Minute))
@@ -406,12 +429,18 @@ func cmdRotate(_ context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := config.Load(config.UserConfigPath(home), config.RoleClient, home)
+	cfg, _, err := resolveConfig("")
 	if err != nil {
 		return err
 	}
-	if cfg.Role != config.RoleClient || !slices.Equal(cfg.LoginKeys, []string{identity.PublicPath(home)}) {
-		return errors.New("rotation only applies to the managed client identity")
+	if cfg.Role == config.Peer {
+		u, err := user.Current()
+		if err != nil || u.Username != cfg.LocalUser {
+			return fmt.Errorf("run rotate as %s", cfg.LocalUser)
+		}
+	}
+	if cfg.Role == config.RoleServer || !slices.Equal(cfg.LoginKeys, []string{identity.PublicPath(home)}) {
+		return errors.New("rotation only applies to the managed identity")
 	}
 	fp, err := identity.Ensure(home, true)
 	if err != nil {
@@ -421,47 +450,53 @@ func cmdRotate(_ context.Context, args []string) error {
 	return nil
 }
 
+func cmdUserFiles(ctx context.Context, args []string) error {
+	if os.Geteuid() == 0 || len(args) != 1 || !slices.Contains([]string{"setup", "remove", "purge"}, args[0]) {
+		return errors.New("expected unprivileged user-file helper")
+	}
+	u, err := user.Current()
+	if err != nil {
+		return err
+	}
+	return install.HomeFiles(ctx, sys.Real(false, os.Stdout), u.HomeDir, args[0])
+}
+
+func installLogin(name string) (*user.User, error) {
+	if name == "" {
+		name = os.Getenv("SUDO_USER")
+	}
+	if policy.ValidUser(name) && name != "tsid" && name != "root" {
+		if u, err := user.Lookup(name); err == nil && u.Uid != "0" && u.Username == name {
+			return u, nil
+		}
+	}
+	return nil, errors.New("run sudo tsid install from your login account or specify --local-user with an existing non-root login")
+}
+
 func cmdInstall(ctx context.Context, args []string) error {
-	fs := newFlags("install", "--server|--client [flags]")
-	server := fs.Bool("server", false, "install the server role (needs root)")
-	localUser := fs.String("local-user", "", "server: accept signed keys from your own Tailscale devices for this local account")
-	client := fs.Bool("client", false, "install the client role for the current user")
-	shadow := fs.Bool("shadow", envBool("TSID_SHADOW"), "server: collect grants without wiring sshd")
+	fs := newFlags("install", "[flags]")
+	localUser := fs.String("local-user", "", "login for this peer (defaults to the user invoking sudo)")
+	policyOnly := fs.Bool("policy", false, "require explicit Tailscale app grants for incoming keys")
+	shadow := fs.Bool("shadow", envBool("TSID_SHADOW"), "collect grants without wiring sshd")
 	targets := fs.String("targets", os.Getenv("TSID_TARGETS"), "comma-separated autogroup:self and/or explicit server tags")
 	capability := fs.String("capability", os.Getenv("TSID_CAPABILITY"), "capability name in the tailnet policy file")
 	dryRun := fs.Bool("dry-run", envBool("TSID_DRY_RUN"), "print every action without doing it")
-	userOnly := fs.Bool("user-only", false, "client: configure ~/.ssh/config instead of the system ssh_config")
 	noWait := fs.Bool("no-wait", false, "don't wait for the agent's first heartbeat")
-	sshOnly := fs.Bool("ssh-config-only", false, "")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if fs.NArg() != 0 {
+		return errors.New("install takes only flags")
+	}
 	e := sys.Real(*dryRun, os.Stdout)
-	if *sshOnly {
-		return install.SSHConfigOnly(ctx, e, install.SelfPath())
+	if !e.IsRoot() {
+		return errors.New("run sudo tsid install from your login account")
 	}
-	role := os.Getenv("TSID_ROLE")
-	switch {
-	case *server && *client:
-		return errors.New("choose one of --server or --client")
-	case *server:
-		role = config.RoleServer
-	case *client:
-		role = config.RoleClient
+	u, err := installLogin(*localUser)
+	if err != nil {
+		return err
 	}
-	if role == "" {
-		return errors.New("choose --server or --client")
-	}
-	if *localUser != "" {
-		if role != config.RoleServer || !policy.ValidUser(*localUser) || *localUser == "tsid" {
-			return errors.New("--local-user requires a server login account")
-		}
-		u, err := user.Lookup(*localUser)
-		if err != nil || u.Uid == "0" {
-			return errors.New("--local-user requires an existing non-root login account")
-		}
-	}
-	o := install.Options{LocalUser: *localUser, Shadow: *shadow, Capability: *capability, UserOnly: *userOnly, Self: install.SelfPath(),
+	o := install.Options{LocalUser: u.Username, Home: u.HomeDir, PolicyOnly: *policyOnly, Shadow: *shadow, Capability: *capability, Self: install.SelfPath(),
 		TN: tailnet.NewLocal(""), WaitHeartbeat: 15 * time.Second}
 	if *noWait {
 		o.WaitHeartbeat = 0
@@ -473,17 +508,7 @@ func cmdInstall(ctx context.Context, args []string) error {
 			}
 		}
 	}
-	var err error
-	var started bool
-	var cfgPath string
-	if role == config.RoleServer {
-		started, err = install.Server(ctx, e, o)
-		cfgPath = config.SystemConfigPath
-	} else {
-		o.Home = homeDir(false)
-		started, err = install.Client(ctx, e, o)
-		cfgPath = config.UserConfigPath(o.Home)
-	}
+	started, err := install.Peer(ctx, e, o)
 	if err != nil {
 		return err
 	}
@@ -492,7 +517,7 @@ func cmdInstall(ctx context.Context, args []string) error {
 		return nil
 	}
 	fmt.Println()
-	cfg, err := config.Load(cfgPath, role, homeDir(false))
+	cfg, err := config.Load(config.SystemConfigPath, config.Peer, u.HomeDir)
 	if err != nil {
 		return err
 	}
@@ -505,14 +530,10 @@ func cmdInstall(ctx context.Context, args []string) error {
 	time.Sleep(2 * time.Second)
 	derr := runDoctor(ctx, cfg, false, os.Stdout)
 	fmt.Println()
-	if role == config.RoleServer {
-		if cfg.Shadow {
-			fmt.Println("Shadow mode: grants are collected but sshd does not use them. Check with `tsid list` and `tsid authorized-keys <user>`, then re-run without --shadow.")
-		} else {
-			fmt.Println("Done. Keep an existing session open and test a new SSH login before closing it.")
-		}
+	if cfg.Shadow {
+		fmt.Println("Shadow mode: use tsid list to preview grants, then re-run without --shadow.")
 	} else {
-		fmt.Println("Done. `tsid status` shows what each server accepted.")
+		fmt.Println("Done. Check tsid status and test a new login before closing existing sessions.")
 	}
 	return derr
 }
@@ -525,8 +546,22 @@ func cmdUninstall(ctx context.Context, args []string) error {
 		return err
 	}
 	e := sys.Real(*dryRun, os.Stdout)
-	home := homeDir(true)
-	if err := install.Uninstall(ctx, e, install.UninstallOptions{Purge: *purge, Home: home}); err != nil {
+	o := install.UninstallOptions{Purge: *purge}
+	if e.IsRoot() {
+		login := os.Getenv("SUDO_USER")
+		if cfg, err := config.Load(config.SystemConfigPath, config.Peer, ""); err == nil && cfg.LocalUser != "" {
+			login = cfg.LocalUser
+		}
+		if u, err := installLogin(login); err == nil {
+			o.LocalUser, o.Home = u.Username, u.HomeDir
+		}
+	} else {
+		if cfg, _, err := resolveConfig(""); err == nil && cfg.Role == config.Peer {
+			return errors.New("run sudo tsid uninstall")
+		}
+		o.Home, _ = os.UserHomeDir()
+	}
+	if err := install.Uninstall(ctx, e, o); err != nil {
 		return err
 	}
 	fmt.Println("tsid uninstalled. Static authorized_keys files were not touched.")
@@ -573,7 +608,14 @@ func cmdUpgrade(ctx context.Context, args []string) error {
 		return err
 	}
 	f.Close()
-	cmd := exec.CommandContext(ctx, "sh", f.Name(), "--"+cfg.Role)
+	argv := []string{f.Name()}
+	if cfg.LocalUser != "" {
+		argv = append(argv, "--local-user", cfg.LocalUser)
+	}
+	if cfg.Shadow {
+		argv = append(argv, "--shadow")
+	}
+	cmd := exec.CommandContext(ctx, "sh", argv...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	cmd.Env = os.Environ()
 	if *ver != "" {

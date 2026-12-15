@@ -1,8 +1,7 @@
 #!/bin/sh
 # tsid installer: https://github.com/jhnlsn/tailscale-id
 #
-#   curl -fsSL https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh | sudo sh -s -- --server
-#   curl -fsSL https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh | sh -s -- --client
+#   curl -fsSL https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh | sudo sh
 #
 # This script only does what has to happen before the tsid binary exists:
 # detect the platform, download and verify a release, and install the binary
@@ -33,20 +32,20 @@ die() {
 
 usage() {
 	cat <<'EOF'
-Usage: install.sh [--server | --client] [options]
+Usage: install.sh [options]
 
-  --server              Install the server role (machine runs sshd). Needs root.
-  --client              Install the client role for the invoking user.
+  Install one peer for the invoking user. Run as yourself or through sudo.
+  --policy              Require app grants for incoming keys.
   --version vX.Y.Z      Install this release (default: the release this script came from).
-  --shadow              Server: collect grants without wiring sshd.
-  --local-user NAME     Server: accept your own Tailscale devices for NAME.
-  --targets tag:a,tag:b Tags of peers the client contacts.
+  --shadow              Collect grants without wiring sshd.
+  --local-user NAME     Login account (default: user invoking sudo).
+  --targets tag:a,tag:b Same-owner devices (autogroup:self) or explicit tags.
   --dry-run             Print every action without doing it.
   --uninstall           Run `tsid uninstall` and remove the binary.
   --purge               With --uninstall, also remove configuration.
   -h, --help            Show this help.
 
-Environment: TSID_ROLE, TSID_VERSION, TSID_SHADOW=1, TSID_TARGETS,
+Environment: TSID_VERSION, TSID_SHADOW=1, TSID_TARGETS,
 TSID_DRY_RUN=1, TSID_BASE_URL (download from a mirror or CI artifacts
 instead of GitHub Releases).
 EOF
@@ -193,23 +192,17 @@ uninstall() {
 	dry=""
 	if [ "$DRY_RUN" = 1 ]; then dry="--dry-run"; fi
 	if [ "$(id -u)" = 0 ]; then
-		if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
-			# Remove the invoking user's client parts as that user first.
-			sudo -u "$SUDO_USER" -H "$BIN" uninstall $purge $dry || true
-		fi
-		"$BIN" uninstall $purge $dry
+		run "$BIN" uninstall $purge $dry
 		run rm -f "$BIN"
 	else
-		"$BIN" uninstall $purge $dry
-		say "removing system-wide parts and the binary with sudo"
-		sudo "$BIN" uninstall $purge $dry
+		run sudo "$BIN" uninstall $purge $dry
 		run sudo rm -f "$BIN"
 	fi
 	say "done"
 }
 
 main() {
-	ROLE="${TSID_ROLE:-}"
+	POLICY=0
 	VERSION="${TSID_VERSION:-}"
 	SHADOW=0
 	is_true "${TSID_SHADOW:-}" && SHADOW=1
@@ -221,8 +214,7 @@ main() {
 	PURGE=0
 	while [ $# -gt 0 ]; do
 		case "$1" in
-		--server) ROLE=server ;;
-		--client) ROLE=client ;;
+		--policy) POLICY=1 ;;
 		--version)
 			[ $# -ge 2 ] || die "--version needs a value"
 			VERSION=$2
@@ -261,28 +253,16 @@ main() {
 	detect_platform
 	detect_tools
 
-	if [ -z "$ROLE" ]; then
-		if [ "$OS" = linux ] && { command -v sshd >/dev/null 2>&1 || [ -x /usr/sbin/sshd ]; }; then
-			ROLE=server
-		else
-			ROLE=client
-		fi
-		say "no role given; using --$ROLE (pass --server or --client to choose)"
-	fi
-	case "$ROLE" in
-	server | client) ;;
-	*) die "role must be server or client, got: $ROLE" ;;
-	esac
-
 	SUDO=""
 	if [ "$(id -u)" != 0 ]; then
-		if [ "$ROLE" = server ]; then
-			die "--server needs root: pipe to \`sudo sh -s -- --server\`"
-		fi
 		command -v sudo >/dev/null 2>&1 || die "sudo is required to install $BIN"
 		SUDO=sudo
+	elif [ -z "$LOCAL_USER" ]; then
+		LOCAL_USER="${SUDO_USER:-}"
 	fi
-
+	if [ "$LOCAL_USER" = root ] || [ "$LOCAL_USER" = tsid ] || { [ -z "$SUDO" ] && [ -z "$LOCAL_USER" ]; }; then
+		die "run from a non-root login with sudo or specify --local-user NAME"
+	fi
 	check_tailscale
 
 	if [ -z "$VERSION" ]; then
@@ -307,7 +287,7 @@ main() {
 		BASE="https://github.com/$REPO/releases/download/$VERSION"
 	fi
 	TARBALL="tsid_${NUM}_${OS}_${ARCH}.tar.gz"
-	say "installing tsid ${VERSION:-$NUM} ($OS/$ARCH) as $ROLE from $BASE"
+	say "installing tsid ${VERSION:-$NUM} ($OS/$ARCH) from $BASE"
 
 	if [ "$DRY_RUN" = 1 ]; then
 		printf '[dry-run] download %s/%s and %s/checksums.txt\n' "$BASE" "$TARBALL" "$BASE"
@@ -326,22 +306,14 @@ main() {
 		say "installed $BIN ($("$BIN" version))"
 	fi
 
-	set -- "--$ROLE"
+	set --
+	if [ "$POLICY" = 1 ]; then set -- "$@" --policy; fi
 	if [ "$SHADOW" = 1 ]; then set -- "$@" --shadow; fi
 	if [ -n "$LOCAL_USER" ]; then set -- "$@" --local-user "$LOCAL_USER"; fi
 	if [ -n "$TARGETS" ]; then set -- "$@" --targets "$TARGETS"; fi
 	if [ "$DRY_RUN" = 1 ]; then set -- "$@" --dry-run; fi
 
-	if [ "$DRY_RUN" = 1 ] && [ ! -x "$BIN" ]; then
-		printf '[dry-run] %s install %s\n' "$BIN" "$*"
-		return
-	fi
-	if [ "$ROLE" = client ] && [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
-		# The client role belongs to the person who ran sudo.
-		sudo -u "$SUDO_USER" -H "$BIN" install "$@"
-	else
-		"$BIN" install "$@"
-	fi
+	run $SUDO "$BIN" install "$@"
 }
 
 main "$@"

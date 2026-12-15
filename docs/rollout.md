@@ -11,10 +11,10 @@ meant to, which is what shadow mode is for.
    ([README](../README.md#tagged-servers-and-policy-grants)). Nothing changes
    yet.
 
-2. **Admin laptops.** `install.sh --client --targets tag:server`. Keys are published, but nothing
+2. **Admin laptops.** `install.sh --policy --targets tag:server`. Keys are published, but nothing
    uses them yet.
 
-3. **A canary server in shadow mode.** `install.sh --server --shadow`. The
+3. **A canary server in shadow mode.** `install.sh --policy --shadow`. The
    agent collects grants; sshd is untouched. Check that they are what you
    expect:
 
@@ -23,7 +23,7 @@ meant to, which is what shadow mode is for.
    sudo -u tsid /usr/local/bin/tsid authorized-keys john
    ```
 
-4. **Turn the canary on.** `sudo /usr/local/bin/tsid install --server`. Keep
+4. **Turn the canary on.** `sudo /usr/local/bin/tsid install --policy`. Keep
    your session open, then log in from another terminal with a key that is
    *not* in the static `authorized_keys`. Run `sudo /usr/local/bin/tsid doctor`.
 

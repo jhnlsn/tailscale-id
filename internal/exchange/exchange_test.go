@@ -782,3 +782,19 @@ func TestPersonalTrust(t *testing.T) {
 		})
 	}
 }
+
+func TestPeerPolicyIsLimitedToInstalledLogin(t *testing.T) {
+	h := newHarness(t)
+	h.srv.PolicyAccount = "john"
+	h.srvTN.SetCaps(clientNode.StableID, `{"users":["john","mary"]}`)
+	for account, want := range map[string]int{"john": http.StatusOK, "mary": http.StatusForbidden} {
+		body, _ := json.Marshal(Request{Proto: Proto, NodeID: clientNode.StableID, Account: account, LoginKeys: []LoginKey{{Key: h.loginKey.String()}}})
+		if res, _ := post(t, h, body); res.StatusCode != want {
+			t.Fatalf("account %s: %d", account, res.StatusCode)
+		}
+	}
+	g := h.srv.Grants()
+	if len(g.Pending) != 0 || len(g.Nodes) != 1 || g.Nodes[grantID(clientNode.StableID, "john")] == nil {
+		t.Fatal("wrong policy grant scope")
+	}
+}

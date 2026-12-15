@@ -120,37 +120,37 @@ func (s *sandbox) installed() bool {
 func TestInstallScript(t *testing.T) {
 	for _, shell := range shells(t) {
 		t.Run(filepath.Base(shell), func(t *testing.T) {
-			t.Run("client install as a user", func(t *testing.T) {
+			t.Run("peer install as a user", func(t *testing.T) {
 				s := newSandbox(t, shell)
-				out, err := s.run(nil, "--client")
+				out, err := s.run(nil)
 				if err != nil || !s.installed() {
 					t.Fatalf("%v\n%s", err, out)
 				}
-				if !strings.Contains(s.calls(), "tsid install --client\n") {
+				if !strings.Contains(s.calls(), "sudo "+s.binDir+"/tsid install\n") {
 					t.Fatalf("calls:\n%s\n%s", s.calls(), out)
 				}
 				if !strings.Contains(out, "checksum OK") {
 					t.Fatal(out)
 				}
 			})
-			t.Run("server install passes flags through", func(t *testing.T) {
+			t.Run("peer install passes flags through", func(t *testing.T) {
 				s := newSandbox(t, shell)
-				out, err := s.run([]string{"FAKE_UID=0"}, "--server", "--shadow", "--local-user", "john", "--targets", "tag:a,tag:b")
-				if err != nil || !strings.Contains(s.calls(), "tsid install --server --shadow --local-user john --targets tag:a,tag:b\n") {
+				out, err := s.run([]string{"FAKE_UID=0"}, "--policy", "--shadow", "--local-user", "john", "--targets", "tag:a,tag:b")
+				if err != nil || !strings.Contains(s.calls(), "tsid install --policy --shadow --local-user john --targets tag:a,tag:b\n") {
 					t.Fatalf("%v\n%s\n%s", err, s.calls(), out)
 				}
 			})
 			t.Run("environment sets the flags", func(t *testing.T) {
 				s := newSandbox(t, shell)
-				out, err := s.run([]string{"FAKE_UID=0", "TSID_ROLE=server", "TSID_SHADOW=1"})
-				if err != nil || !strings.Contains(s.calls(), "tsid install --server --shadow\n") {
+				out, err := s.run([]string{"FAKE_UID=0", "SUDO_USER=alice", "TSID_SHADOW=1"})
+				if err != nil || !strings.Contains(s.calls(), "tsid install --shadow --local-user alice\n") {
 					t.Fatalf("%v\n%s\n%s", err, s.calls(), out)
 				}
 			})
-			t.Run("client under sudo installs for the invoking user", func(t *testing.T) {
+			t.Run("peer under sudo installs for the invoking user", func(t *testing.T) {
 				s := newSandbox(t, shell)
-				out, err := s.run([]string{"FAKE_UID=0", "SUDO_USER=alice"}, "--client")
-				if err != nil || !strings.Contains(s.calls(), "sudo -u alice -H "+s.binDir+"/tsid install --client") {
+				out, err := s.run([]string{"FAKE_UID=0", "SUDO_USER=alice"})
+				if err != nil || !strings.Contains(s.calls(), "tsid install --local-user alice\n") {
 					t.Fatalf("%v\n%s\n%s", err, s.calls(), out)
 				}
 			})
@@ -161,15 +161,15 @@ func TestInstallScript(t *testing.T) {
 				args       []string
 				setup      func(*sandbox)
 			}{
-				{"checksum mismatch", "checksum mismatch", nil, []string{"--client"},
+				{"checksum mismatch", "checksum mismatch", nil, nil,
 					func(s *sandbox) { s.release("v1.2.3", strings.Repeat("0", 64)) }},
-				{"tarball not in checksums", "not listed", nil, []string{"--client"},
+				{"tarball not in checksums", "not listed", nil, nil,
 					func(s *sandbox) { os.WriteFile(s.rel+"/checksums.txt", []byte("abc  other\n"), 0o644) }},
-				{"plain http", "non-HTTPS", []string{"TSID_BASE_URL=http://127.0.0.1:1"}, []string{"--client"}, nil},
-				{"server without root", "needs root", nil, []string{"--server"}, nil},
-				{"tailscale down", "not connected", []string{"FAKE_TS_DOWN=1"}, []string{"--client"}, nil},
+				{"plain http", "non-HTTPS", []string{"TSID_BASE_URL=http://127.0.0.1:1"}, nil, nil},
+				{"root without login", "non-root login", []string{"FAKE_UID=0"}, nil, nil},
+				{"tailscale down", "not connected", []string{"FAKE_TS_DOWN=1"}, nil, nil},
 				{"unknown option", "unknown option", nil, []string{"--frobnicate"}, nil},
-				{"bad role", "role must be", []string{"TSID_ROLE=router"}, nil, nil},
+				{"root login", "non-root login", nil, []string{"--local-user", "root"}, nil},
 			}
 			for _, c := range refused {
 				t.Run(c.name, func(t *testing.T) {
@@ -189,7 +189,7 @@ func TestInstallScript(t *testing.T) {
 
 			t.Run("dry run changes nothing", func(t *testing.T) {
 				s := newSandbox(t, shell)
-				out, err := s.run([]string{"FAKE_UID=0"}, "--server", "--dry-run")
+				out, err := s.run([]string{"FAKE_UID=0", "SUDO_USER=alice"}, "--dry-run")
 				if err != nil || s.installed() || s.calls() != "" || !strings.Contains(out, "[dry-run] download") {
 					t.Fatalf("err=%v calls=%q\n%s", err, s.calls(), out)
 				}
@@ -206,7 +206,7 @@ func TestInstallScript(t *testing.T) {
 				for _, n := range []int{end / 4, end / 2, 3 * end / 4, end - 200, end - 1, end} {
 					p := filepath.Join(s.dir, "truncated.sh")
 					os.WriteFile(p, []byte(body[:n]), 0o755)
-					s.runScript(p, []string{"FAKE_UID=0"}, "--server")
+					s.runScript(p, []string{"FAKE_UID=0", "SUDO_USER=alice"})
 					if s.installed() || s.calls() != "" {
 						t.Fatalf("prefix of %d bytes had side effects:\n%s", n, s.calls())
 					}

@@ -107,4 +107,4 @@ homebrew_casks:
     caveats: |
       tsid is not notarized by Apple. If macOS refuses to run it:
         xattr -d com.apple.quarantine "$(which tsid)"
-      Then set it up with `tsid install --client`.
+      Then set it up with `sudo tsid install`.

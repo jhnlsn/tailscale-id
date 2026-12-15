@@ -42,47 +42,10 @@ func Stanza(bin string, modern bool, managedFile string, knownHostsDirective str
 	return b.String()
 }
 
-// SystemStanza is the stanza for the system-wide drop-in.
-func SystemStanza(bin string, modern bool, stateDir string) string {
-	return Stanza(bin, modern, filepath.Join(stateDir, "known_hosts"), "GlobalKnownHostsFile",
-		[]string{"/etc/ssh/ssh_known_hosts", "/etc/ssh/ssh_known_hosts2"})
-}
-
 // UserStanza is the stanza for a marked block in ~/.ssh/config.
 func UserStanza(bin string, modern bool, stateDir string) string {
 	return Stanza(bin, modern, filepath.Join(stateDir, "known_hosts"), "UserKnownHostsFile",
 		[]string{"~/.ssh/known_hosts", "~/.ssh/known_hosts2"})
-}
-
-// HasInclude reports whether ssh_config includes ssh_config.d.
-func HasInclude(content string) bool {
-	for _, line := range strings.Split(content, "\n") {
-		f := strings.Fields(line)
-		if len(f) >= 2 && strings.EqualFold(f[0], "Include") && strings.Contains(f[1], "ssh_config.d/") {
-			return true
-		}
-	}
-	return false
-}
-
-// EnableSystem writes the system-wide client configuration: a drop-in when
-// ssh_config includes ssh_config.d, otherwise a marked block.
-func EnableSystem(ctx context.Context, e *sys.Env, bin, stateDir string) error {
-	modern := SupportsKnownHostsCommand(ctx, e)
-	stanza := SystemStanza(bin, modern, stateDir)
-	main, _ := e.ReadFile(SystemConfig)
-	if HasInclude(string(main)) {
-		if err := e.WriteFile(DropInPath, []byte("# Managed by tsid. Removed by `tsid uninstall`.\n"+stanza), 0o644); err != nil {
-			return err
-		}
-		e.Logf("ssh: wrote %s", DropInPath)
-		return nil
-	}
-	if err := e.WriteFile(SystemConfig, []byte(sys.SetBlock(string(main), stanza)), 0o644); err != nil {
-		return err
-	}
-	e.Logf("ssh: added a marked block to %s", SystemConfig)
-	return nil
 }
 
 // DisableSystem removes the system-wide client configuration.
@@ -100,13 +63,11 @@ func DisableSystem(e *sys.Env) error {
 
 // EnableUser adds a marked block at the top of ~/.ssh/config. home is a
 // real path (not mapped through Env.Root by the caller).
-func EnableUser(ctx context.Context, e *sys.Env, bin, home, stateDir string, managed bool) error {
+func EnableUser(ctx context.Context, e *sys.Env, bin, home, stateDir string) error {
 	p := filepath.Join(home, ".ssh", "config")
 	cur, _ := e.ReadFile(p)
 	stanza := UserStanza(bin, SupportsKnownHostsCommand(ctx, e), stateDir)
-	if managed {
-		stanza = "Include ~/.ssh/tsid/hosts.conf\n" + stanza
-	}
+	stanza = "Include ~/.ssh/tsid/hosts.conf\n" + stanza
 	if err := e.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
 		return err
 	}

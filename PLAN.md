@@ -1,4 +1,8 @@
-# tsid build plan
+# Original tsid build plan
+
+> Historical design. The current [installation guide](README.md) and
+> [configuration reference](docs/configuration.md) supersede the separate
+> client and server setup described here.
 
 `tsid` is a small agent that distributes SSH keys between nodes on a tailnet, so plain OpenSSH works across the tailnet without Tailscale SSH and without a central key server. Access is defined in the tailnet policy file. Each node enforces it with standard `sshd`.
 

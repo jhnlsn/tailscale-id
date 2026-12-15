@@ -10,8 +10,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"os/user"
-	"strings"
 	"syscall"
 
 	"github.com/jhnlsn/tailscale-id/internal/config"
@@ -29,15 +27,16 @@ var commands []command
 
 func init() {
 	commands = []command{
+		{name: "user-files", hidden: true, run: cmdUserFiles},
 		{name: "agent", summary: "Run the agent (started by the service manager)", run: cmdAgent},
-		{name: "rotate", summary: "Replace the dedicated client SSH key pair", run: cmdRotate},
-		{name: "status", summary: "Show role, heartbeat, peers contacted and receipts", run: cmdStatus},
-		{name: "list", summary: "List grants held (server) and host keys held (client)", run: cmdList},
+		{name: "rotate", summary: "Replace the dedicated SSH key pair", run: cmdRotate},
+		{name: "status", summary: "Show local login, heartbeat, peers and receipts", run: cmdStatus},
+		{name: "list", summary: "List incoming grants and trusted host keys", run: cmdList},
 		{name: "why", summary: "Explain why a key or user has access: why <SHA256:fingerprint|user>", run: cmdWhy},
 		{name: "doctor", summary: "Check the installation", run: cmdDoctor},
 		{name: "authorized-keys", summary: "Print authorized_keys lines for a user (called by sshd)", run: cmdAuthorizedKeys},
 		{name: "known-hosts", summary: "Print known_hosts lines for a host (called by ssh)", run: cmdKnownHosts},
-		{name: "install", summary: "Install as --server or --client", run: cmdInstall},
+		{name: "install", summary: "Install one peer for the invoking account", run: cmdInstall},
 		{name: "uninstall", summary: "Remove tsid's services, configuration drop-ins and state", run: cmdUninstall},
 		{name: "upgrade", summary: "Re-run the installer for the latest (or --version) release", run: cmdUpgrade},
 		{name: "version", summary: "Print the version", run: func(context.Context, []string) error { fmt.Println(version.String()); return nil }},
@@ -105,46 +104,22 @@ func newFlags(name, usageLine string) *flag.FlagSet {
 	return fs
 }
 
-// homeDir returns the invoking user's home. Under sudo it prefers the
-// original user's home for client operations.
-func homeDir(preferSudoUser bool) string {
-	// SUDO_USER only means something while we are still root.
-	if preferSudoUser && os.Geteuid() == 0 {
-		if su := os.Getenv("SUDO_USER"); su != "" && su != "root" {
-			if u, err := user.Lookup(su); err == nil {
-				return u.HomeDir
-			}
-		}
-	}
-	if h, err := os.UserHomeDir(); err == nil {
-		return h
-	}
-	return ""
-}
-
-// resolveConfig picks the configuration file: --config if given; the
-// system config for root or when no user config exists; otherwise the
-// user's client config.
+// Prefer the installed peer over any leftover v0.1 user configuration.
 func resolveConfig(explicit string) (*config.Config, string, error) {
-	home := homeDir(false)
+	home, _ := os.UserHomeDir()
 	if explicit != "" {
-		c, err := config.Load(explicit, guessRole(explicit), home)
+		c, err := config.Load(explicit, config.Peer, home)
 		return c, explicit, err
 	}
 	userPath := config.UserConfigPath(home)
 	_, userErr := os.Stat(userPath)
 	_, sysErr := os.Stat(config.SystemConfigPath)
-	if sysErr == nil && (os.Geteuid() == 0 || userErr != nil) {
-		c, err := config.Load(config.SystemConfigPath, config.RoleServer, home)
-		return c, config.SystemConfigPath, err
+	if sysErr == nil {
+		c, err := config.Load(config.SystemConfigPath, config.Peer, home)
+		if err != nil || c.Role == config.Peer || os.Geteuid() == 0 || userErr != nil {
+			return c, config.SystemConfigPath, err
+		}
 	}
 	c, err := config.Load(userPath, config.RoleClient, home)
 	return c, userPath, err
-}
-
-func guessRole(path string) string {
-	if strings.HasPrefix(path, "/etc/") {
-		return config.RoleServer
-	}
-	return config.RoleClient
 }

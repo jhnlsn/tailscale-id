@@ -125,11 +125,11 @@ func selfBinary(t *testing.T) string {
 	return p
 }
 
-func TestServerInstallWithDropIn(t *testing.T) {
+func TestPeerInstallWithDropIn(t *testing.T) {
 	e, f, _ := newEnv(t, true)
 	ctx := context.Background()
-	o := Options{TN: running(), Self: selfBinary(t)}
-	if _, err := Server(ctx, e, o); err != nil {
+	o := Options{LocalUser: "me", Home: "/home/me", TN: running(), Self: selfBinary(t)}
+	if _, err := Peer(ctx, e, o); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(t, e, sshd.DropInPath); !strings.Contains(got, "AuthorizedKeysCommand /usr/local/bin/tsid authorized-keys %u") ||
@@ -142,27 +142,27 @@ func TestServerInstallWithDropIn(t *testing.T) {
 	if read(t, e, config.BinaryPath) != "#!binary" {
 		t.Fatal("binary not copied")
 	}
-	for _, c := range []string{"useradd --system", "chown -R tsid:tsid", "sshd -t", "systemctl reload ssh",
+	for _, c := range []string{"useradd --system", "chown me:tsid", "sshd -t", "systemctl reload ssh",
 		"systemctl daemon-reload", "systemctl enable tsid.service", "systemctl restart tsid.service"} {
 		if !f.ran(c) {
 			t.Errorf("missing command %q in %v", c, f.cmds)
 		}
 	}
-	if !strings.Contains(read(t, e, service.SystemdSystemPath), "User=tsid") {
-		t.Fatal("unit missing User=tsid")
+	if !strings.Contains(read(t, e, service.SystemdSystemPath), "User=me") {
+		t.Fatal("unit missing User=me")
 	}
-	if !strings.Contains(read(t, e, sshclient.DropInPath), "KnownHostsCommand /usr/local/bin/tsid known-hosts %H") {
-		t.Fatal("ssh client drop-in missing")
+	if e.Exists(sshclient.DropInPath) || !strings.Contains(read(t, e, "/home/me/.ssh/config"), "KnownHostsCommand /usr/local/bin/tsid known-hosts %H") {
+		t.Fatal("expected user-scoped SSH setup")
 	}
 	cfg := read(t, e, config.SystemConfigPath)
-	if !strings.Contains(cfg, `role = "server"`) {
+	if strings.Contains(cfg, "role =") || !strings.Contains(cfg, `local_user = "me"`) || !strings.Contains(cfg, "autogroup:self") {
 		t.Fatalf("config:\n%s", cfg)
 	}
 
 	// Re-running is idempotent: same files, no second useradd.
 	before := read(t, e, sshd.DropInPath)
 	f.cmds = nil
-	if _, err := Server(ctx, e, o); err != nil {
+	if _, err := Peer(ctx, e, o); err != nil {
 		t.Fatal(err)
 	}
 	if read(t, e, sshd.DropInPath) != before || f.ran("useradd") {
@@ -170,9 +170,9 @@ func TestServerInstallWithDropIn(t *testing.T) {
 	}
 }
 
-func TestServerInstallWithoutIncludeUsesMarkedBlock(t *testing.T) {
+func TestPeerInstallWithoutIncludeUsesMarkedBlock(t *testing.T) {
 	e, _, _ := newEnv(t, false)
-	if _, err := Server(context.Background(), e, Options{TN: running(), Self: selfBinary(t)}); err != nil {
+	if _, err := Peer(context.Background(), e, Options{LocalUser: "me", Home: "/home/me", TN: running(), Self: selfBinary(t)}); err != nil {
 		t.Fatal(err)
 	}
 	main := read(t, e, sshd.MainConfig)
@@ -192,10 +192,10 @@ func TestServerInstallWithoutIncludeUsesMarkedBlock(t *testing.T) {
 	}
 }
 
-func TestServerInstallRollsBackOnSshdTestFailure(t *testing.T) {
+func TestPeerInstallRollsBackOnSshdTestFailure(t *testing.T) {
 	e, f, _ := newEnv(t, true)
 	f.sshdTFail = true
-	_, err := Server(context.Background(), e, Options{TN: running(), Self: selfBinary(t)})
+	_, err := Peer(context.Background(), e, Options{LocalUser: "me", Home: "/home/me", TN: running(), Self: selfBinary(t)})
 	if err == nil || !strings.Contains(err.Error(), "previous files restored") {
 		t.Fatalf("err = %v", err)
 	}
@@ -207,10 +207,10 @@ func TestServerInstallRollsBackOnSshdTestFailure(t *testing.T) {
 	}
 }
 
-func TestServerInstallRefusesForeignAuthorizedKeysCommand(t *testing.T) {
+func TestPeerInstallRefusesForeignAuthorizedKeysCommand(t *testing.T) {
 	e, f, _ := newEnv(t, true)
 	f.sshdAKC = "/usr/bin/sss_ssh_authorizedkeys %u"
-	_, err := Server(context.Background(), e, Options{TN: running(), Self: selfBinary(t)})
+	_, err := Peer(context.Background(), e, Options{LocalUser: "me", Home: "/home/me", TN: running(), Self: selfBinary(t)})
 	if err == nil || !strings.Contains(err.Error(), "already has AuthorizedKeysCommand") {
 		t.Fatalf("err = %v", err)
 	}
@@ -219,11 +219,11 @@ func TestServerInstallRefusesForeignAuthorizedKeysCommand(t *testing.T) {
 	}
 }
 
-func TestServerInstallRequiresTailscale(t *testing.T) {
+func TestPeerInstallRequiresTailscale(t *testing.T) {
 	e, _, _ := newEnv(t, true)
 	tn := tailnet.NewFake(tailnet.Node{})
 	tn.SetBackendState("NeedsLogin")
-	if _, err := Server(context.Background(), e, Options{TN: tn, Self: selfBinary(t)}); err == nil ||
+	if _, err := Peer(context.Background(), e, Options{LocalUser: "me", Home: "/home/me", TN: tn, Self: selfBinary(t)}); err == nil ||
 		!strings.Contains(err.Error(), "tailscale up") {
 		t.Fatalf("err = %v", err)
 	}
@@ -233,7 +233,7 @@ func TestShadowThenFull(t *testing.T) {
 	e, _, _ := newEnv(t, true)
 	ctx := context.Background()
 	self := selfBinary(t)
-	if _, err := Server(ctx, e, Options{TN: running(), Self: self, Shadow: true}); err != nil {
+	if _, err := Peer(ctx, e, Options{LocalUser: "me", Home: "/home/me", TN: running(), Self: self, Shadow: true}); err != nil {
 		t.Fatal(err)
 	}
 	if e.Exists(sshd.DropInPath) {
@@ -242,7 +242,7 @@ func TestShadowThenFull(t *testing.T) {
 	if !strings.Contains(read(t, e, config.SystemConfigPath), "shadow = true") {
 		t.Fatal("shadow not recorded in config")
 	}
-	if _, err := Server(ctx, e, Options{TN: running(), Self: self}); err != nil {
+	if _, err := Peer(ctx, e, Options{LocalUser: "me", Home: "/home/me", TN: running(), Self: self}); err != nil {
 		t.Fatal(err)
 	}
 	if !e.Exists(sshd.DropInPath) {
@@ -252,7 +252,7 @@ func TestShadowThenFull(t *testing.T) {
 		t.Fatal("shadow not cleared in config")
 	}
 	// And back to shadow removes the wiring.
-	if _, err := Server(ctx, e, Options{TN: running(), Self: self, Shadow: true}); err != nil {
+	if _, err := Peer(ctx, e, Options{LocalUser: "me", Home: "/home/me", TN: running(), Self: self, Shadow: true}); err != nil {
 		t.Fatal(err)
 	}
 	if e.Exists(sshd.DropInPath) {
@@ -260,10 +260,10 @@ func TestShadowThenFull(t *testing.T) {
 	}
 }
 
-func TestUninstallServer(t *testing.T) {
+func TestUninstallPeer(t *testing.T) {
 	e, f, _ := newEnv(t, true)
 	ctx := context.Background()
-	if _, err := Server(ctx, e, Options{TN: running(), Self: selfBinary(t)}); err != nil {
+	if _, err := Peer(ctx, e, Options{LocalUser: "me", Home: "/home/me", TN: running(), Self: selfBinary(t)}); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, e.P("/root/.ssh/authorized_keys"), "ssh-ed25519 AAAA break-glass\n")
@@ -295,7 +295,7 @@ func TestUninstallServer(t *testing.T) {
 func TestDryRunChangesNothing(t *testing.T) {
 	e, f, out := newEnv(t, true)
 	e.DryRun = true
-	if _, err := Server(context.Background(), e, Options{TN: running(), Self: selfBinary(t)}); err != nil {
+	if _, err := Peer(context.Background(), e, Options{LocalUser: "me", Home: "/home/me", TN: running(), Self: selfBinary(t)}); err != nil {
 		t.Fatal(err)
 	}
 	if e.Exists(sshd.DropInPath) || e.Exists(config.SystemConfigPath) || e.Exists(config.BinaryPath) {
@@ -309,13 +309,13 @@ func TestDryRunChangesNothing(t *testing.T) {
 	}
 }
 
-func TestClientInstallUserOnly(t *testing.T) {
+func TestPeerOwnsSSHFiles(t *testing.T) {
 	e, _, _ := newEnv(t, true)
 	home := "/home/me"
 	mustWrite(t, e.P(home+"/.ssh/config"), "Host work\n  User me\n")
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("XDG_STATE_HOME", "")
-	_, err := Client(context.Background(), e, Options{TN: running(), Home: home, UserOnly: true, Self: "/usr/local/bin/tsid"})
+	_, err := Peer(context.Background(), e, Options{LocalUser: "me", TN: running(), Home: home, Self: selfBinary(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,8 +323,8 @@ func TestClientInstallUserOnly(t *testing.T) {
 	if !strings.HasPrefix(sc, sys.BeginMarker) || !strings.Contains(sc, "KnownHostsCommand") || !strings.Contains(sc, "Host work") {
 		t.Fatalf("~/.ssh/config:\n%s", sc)
 	}
-	if !e.Exists(config.UserConfigPath(home)) {
-		t.Fatal("user config not written")
+	if e.Exists(config.UserConfigPath(home)) || e.Exists(service.UserPath(e.OS(), home)) || !e.Exists(home+"/.ssh/tsid/id_ed25519") {
+		t.Fatal("expected one system service and a dedicated user identity")
 	}
 	if err := Uninstall(context.Background(), e, UninstallOptions{Home: home, Purge: true}); err != nil {
 		t.Fatal(err)
@@ -353,10 +353,10 @@ func TestSetTOMLKey(t *testing.T) {
 	}
 }
 
-func TestServerInstallFreeBSD(t *testing.T) {
+func TestPeerInstallFreeBSD(t *testing.T) {
 	e, f, _ := newEnv(t, false)
 	e.GOOS = "freebsd"
-	if _, err := Server(context.Background(), e, Options{TN: running(), Self: selfBinary(t)}); err != nil {
+	if _, err := Peer(context.Background(), e, Options{LocalUser: "me", Home: "/home/me", TN: running(), Self: selfBinary(t)}); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []string{"pw useradd tsid", "sysrc tsid_enable=YES", "service tsid restart", "service sshd reload"} {
@@ -378,11 +378,11 @@ func TestServerInstallFreeBSD(t *testing.T) {
 
 // Containers and images often have no service manager; the install still
 // wires sshd and says how to run the agent.
-func TestServerInstallWithoutServiceManager(t *testing.T) {
+func TestPeerInstallWithoutServiceManager(t *testing.T) {
 	e, f, out := newEnv(t, true)
 	f.bins = []string{"sshd", "useradd", "ssh"}
 	os.RemoveAll(e.P("/run/systemd"))
-	if _, err := Server(context.Background(), e, Options{TN: running(), Self: selfBinary(t)}); err != nil {
+	if _, err := Peer(context.Background(), e, Options{LocalUser: "me", Home: "/home/me", TN: running(), Self: selfBinary(t)}); err != nil {
 		t.Fatal(err)
 	}
 	if !e.Exists(sshd.DropInPath) || !strings.Contains(out.String(), "under your own supervisor") {
@@ -390,12 +390,12 @@ func TestServerInstallWithoutServiceManager(t *testing.T) {
 	}
 }
 
-func TestServerInstallWithSystemdNotRunning(t *testing.T) {
+func TestPeerInstallWithSystemdNotRunning(t *testing.T) {
 	e, f, _ := newEnv(t, true)
 	if err := os.RemoveAll(e.P("/run/systemd")); err != nil {
 		t.Fatal(err)
 	}
-	started, err := Server(context.Background(), e, Options{TN: running(), Self: selfBinary(t)})
+	started, err := Peer(context.Background(), e, Options{LocalUser: "me", Home: "/home/me", TN: running(), Self: selfBinary(t)})
 	if err != nil || started {
 		t.Fatalf("started=%v err=%v", started, err)
 	}
@@ -404,14 +404,14 @@ func TestServerInstallWithSystemdNotRunning(t *testing.T) {
 	}
 }
 
-func TestServerInstallChainsUserdb(t *testing.T) {
+func TestPeerInstallChainsUserdb(t *testing.T) {
 	const stock = "/usr/bin/userdbctl ssh-authorized-keys %u"
 	const chained = stock + " --chain /usr/local/bin/tsid authorized-keys %u"
 	e, f, _ := newEnv(t, true)
 	f.sshdAKC, f.sshdAKCUser, f.userdbHelp = stock, "root", "  --chain   Chain another command"
 	ctx := context.Background()
-	o := Options{TN: running(), Self: selfBinary(t)}
-	if _, err := Server(ctx, e, o); err != nil {
+	o := Options{LocalUser: "me", Home: "/home/me", TN: running(), Self: selfBinary(t)}
+	if _, err := Peer(ctx, e, o); err != nil {
 		t.Fatal(err)
 	}
 	got := read(t, e, sshd.DropInPath)
@@ -421,7 +421,7 @@ func TestServerInstallChainsUserdb(t *testing.T) {
 
 	// Re-running keeps the chain.
 	f.sshdAKC = chained
-	if _, err := Server(ctx, e, o); err != nil {
+	if _, err := Peer(ctx, e, o); err != nil {
 		t.Fatal(err)
 	}
 	if again := read(t, e, sshd.DropInPath); again != got {
@@ -429,12 +429,12 @@ func TestServerInstallChainsUserdb(t *testing.T) {
 	}
 }
 
-func TestServerInstallChainsUserdbAddedLater(t *testing.T) {
+func TestPeerInstallChainsUserdbAddedLater(t *testing.T) {
 	e, f, _ := newEnv(t, true)
 	f.sshdAKC, f.userdbHelp = "/usr/local/bin/tsid authorized-keys %u", "--chain"
 	mustWrite(t, e.P(sshd.DropInDir+"/20-systemd-userdb.conf"),
 		"AuthorizedKeysCommand /usr/bin/userdbctl ssh-authorized-keys %u\nAuthorizedKeysCommandUser root\n")
-	if _, err := Server(context.Background(), e, Options{TN: running(), Self: selfBinary(t)}); err != nil {
+	if _, err := Peer(context.Background(), e, Options{LocalUser: "me", Home: "/home/me", TN: running(), Self: selfBinary(t)}); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(t, e, sshd.DropInPath); !strings.Contains(got, "userdbctl ssh-authorized-keys %u --chain ") {
@@ -442,7 +442,7 @@ func TestServerInstallChainsUserdbAddedLater(t *testing.T) {
 	}
 }
 
-func TestServerInstallRefusesUnchainableCommand(t *testing.T) {
+func TestPeerInstallRefusesUnchainableCommand(t *testing.T) {
 	for name, c := range map[string]struct{ akc, user, help string }{
 		"old userdbctl":      {"/usr/bin/userdbctl ssh-authorized-keys %u", "root", "no chaining here"},
 		"userdbctl as other": {"/usr/bin/userdbctl ssh-authorized-keys %u", "nobody", "--chain"},
@@ -452,7 +452,7 @@ func TestServerInstallRefusesUnchainableCommand(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e, f, _ := newEnv(t, true)
 			f.sshdAKC, f.sshdAKCUser, f.userdbHelp = c.akc, c.user, c.help
-			if _, err := Server(context.Background(), e, Options{TN: running(), Self: selfBinary(t)}); err == nil {
+			if _, err := Peer(context.Background(), e, Options{LocalUser: "me", Home: "/home/me", TN: running(), Self: selfBinary(t)}); err == nil {
 				t.Fatal("install replaced an AuthorizedKeysCommand it cannot keep")
 			}
 			if e.Exists(sshd.DropInPath) {
@@ -465,7 +465,7 @@ func TestServerInstallRefusesUnchainableCommand(t *testing.T) {
 func TestUninstallWarnsWhenUserIsInUse(t *testing.T) {
 	e, f, out := newEnv(t, true)
 	ctx := context.Background()
-	if _, err := Server(ctx, e, Options{TN: running(), Self: selfBinary(t)}); err != nil {
+	if _, err := Peer(ctx, e, Options{LocalUser: "me", Home: "/home/me", TN: running(), Self: selfBinary(t)}); err != nil {
 		t.Fatal(err)
 	}
 	f.userBusy = true
@@ -474,5 +474,81 @@ func TestUninstallWarnsWhenUserIsInUse(t *testing.T) {
 	}
 	if e.Exists(sshd.DropInPath) || !strings.Contains(out.String(), "could not remove the tsid user") {
 		t.Fatalf("output:\n%s", out)
+	}
+}
+
+func TestPeerUpgrade(t *testing.T) {
+	for _, personal := range []bool{true, false} {
+		e, _, _ := newEnv(t, true)
+		home := "/home/me"
+		legacy := config.Default(config.RoleServer, "")
+		if personal {
+			legacy.LocalUser = "me"
+		}
+		data, err := legacy.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustWrite(t, e.P(config.SystemConfigPath), string(data))
+		mustWrite(t, e.P(config.SystemStateDir+"/audit.jsonl"), "legacy audit")
+		mustWrite(t, e.P(service.UserPath(e.OS(), home)), "old service")
+		mustWrite(t, e.P(sshclient.DropInPath), "old drop-in")
+		o := Options{LocalUser: "me", Home: home, TN: running(), Self: selfBinary(t)}
+		if _, err := Peer(t.Context(), e, o); err != nil {
+			t.Fatal(err)
+		}
+		if read(t, e, config.SystemStateDir+"-v0.1/audit.jsonl") != "legacy audit" || e.Exists(config.SystemStateDir+"/audit.jsonl") {
+			t.Fatal("legacy state was not separated")
+		}
+		before := read(t, e, home+"/.ssh/tsid/id_ed25519")
+		if _, err := Peer(t.Context(), e, o); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Load(e.P(config.SystemConfigPath), config.Peer, home)
+		if err != nil || cfg.Role != config.Peer || cfg.LocalUser != "me" || cfg.PolicyOnly == personal || !slices.Equal(cfg.Targets, []string{"autogroup:self"}) || !cfg.ProveKeys {
+			t.Fatalf("migration: %+v %v", cfg, err)
+		}
+		if e.Exists(service.UserPath(e.OS(), home)) || e.Exists(sshclient.DropInPath) || before != read(t, e, home+"/.ssh/tsid/id_ed25519") {
+			t.Fatal("duplicate service, global SSH settings or replaced identity")
+		}
+		o.LocalUser = "other"
+		if _, err := Peer(t.Context(), e, o); err == nil {
+			t.Fatal("reinstall changed login")
+		}
+	}
+}
+
+func TestPeerWithoutSSHD(t *testing.T) {
+	e, f, out := newEnv(t, true)
+	f.bins = []string{"ssh", "systemctl", "useradd"}
+	ok, err := Peer(t.Context(), e, Options{LocalUser: "me", Home: "/home/me", TN: running(), Self: selfBinary(t)})
+	if !ok || err != nil || !e.Exists(service.SystemdSystemPath) || e.Exists(sshd.DropInPath) || !strings.Contains(out.String(), "Outgoing SSH") {
+		t.Fatalf("ok=%t err=%v %s", ok, err, out)
+	}
+}
+
+func TestPeerServiceIdentity(t *testing.T) {
+	for _, tt := range []struct{ os, path, match string }{
+		{"linux", service.SystemdSystemPath, "User=me\n"},
+		{"darwin", service.LaunchDaemonPath, "<key>UserName</key>\n\t<string>me</string>"},
+		{"freebsd", service.RCPath, "-u me "},
+		{"linux", service.OpenRCPath, `command_user="me"`},
+	} {
+		t.Run(tt.path, func(t *testing.T) {
+			e, f, _ := newEnv(t, true)
+			e.GOOS = tt.os
+			if tt.path == service.OpenRCPath {
+				f.bins = []string{"ssh", "sshd", "useradd", "rc-service"}
+			}
+			if _, err := Peer(t.Context(), e, Options{LocalUser: "me", Home: "/home/me", TN: running(), Self: selfBinary(t)}); err != nil {
+				t.Fatal(err)
+			}
+			if unit := read(t, e, tt.path); !strings.Contains(unit, tt.match) {
+				t.Fatal(unit)
+			}
+			if e.Exists(service.UserPath(e.OS(), "/home/me")) {
+				t.Fatal("second service installed")
+			}
+		})
 	}
 }

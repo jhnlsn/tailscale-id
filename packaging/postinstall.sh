@@ -8,5 +8,5 @@ elif command -v rc-service >/dev/null 2>&1 && [ -x /etc/init.d/tsid ]; then
 	rc-service --ifstarted tsid restart || true
 fi
 if [ ! -e /etc/tsid/config.toml ]; then
-	echo "tsid installed. Set it up with: sudo /usr/local/bin/tsid install --server (or --client, as your user)"
+	echo "tsid installed. Set it up with: sudo /usr/local/bin/tsid install"
 fi

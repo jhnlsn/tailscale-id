@@ -20,8 +20,10 @@ import (
 	"github.com/jhnlsn/tailscale-id/internal/policy"
 )
 
-// Roles.
+// New installations have one peer configuration. Only v0.1 files have roles.
+// Keep reading those files without opening a listener on an old client.
 const (
+	Peer       = ""
 	RoleServer = "server"
 	RoleClient = "client"
 )
@@ -64,7 +66,8 @@ func (d Duration) MarshalText() ([]byte, error) { return []byte(d.String()), nil
 // Config is the agent configuration.
 type Config struct {
 	LocalUser  string `toml:"local_user"`
-	Role       string `toml:"role"`
+	Role       string `toml:"role,omitempty"`
+	PolicyOnly bool   `toml:"policy_only,omitempty"`
 	Capability string `toml:"capability"`
 	Port       int    `toml:"port"`
 	// Listen restricts binding to a subset of this node's active tailnet
@@ -118,8 +121,7 @@ type HooksConfig struct {
 	Webhook string `toml:"webhook"`
 }
 
-// Default returns the defaults for role. home is the invoking user's home
-// directory, used for client login keys and state.
+// Default uses the login account’s home for the dedicated identity.
 func Default(role, home string) *Config {
 	c := &Config{
 		Role:            role,
@@ -140,8 +142,10 @@ func Default(role, home string) *Config {
 		c.StateDir = SystemStateDir
 		c.Targets = []string{}
 	default:
-		c.Role = RoleClient
-		c.StateDir = UserStateDir(home)
+		c.StateDir = SystemStateDir
+		if role == RoleClient {
+			c.StateDir = UserStateDir(home)
+		}
 		if home != "" {
 			c.LoginKeys = []string{identity.PublicPath(home)}
 			c.ProveKeys = true
@@ -183,14 +187,20 @@ func Load(path, fallbackRole, home string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	return Decode(data, path, fallbackRole, home)
+}
+
+// Decode validates generated configurations before installation.
+func Decode(data []byte, path, fallbackRole, home string) (*Config, error) {
 	var probe struct {
-		Role string `toml:"role"`
+		LocalUser string `toml:"local_user"`
+		Role      string `toml:"role"`
 	}
 	if _, err := toml.Decode(string(data), &probe); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	role := probe.Role
-	if role == "" {
+	if role == "" && probe.LocalUser == "" {
 		role = fallbackRole
 	}
 	c := Default(role, home)
@@ -223,11 +233,17 @@ func (c *Config) expandHome(home string) {
 // Validate checks the configuration for mistakes.
 func (c *Config) Validate() error {
 	var errs []error
-	if c.Role != RoleServer && c.Role != RoleClient {
+	if c.Role != Peer && c.Role != RoleServer && c.Role != RoleClient {
 		errs = append(errs, fmt.Errorf("role must be %q or %q, got %q", RoleServer, RoleClient, c.Role))
 	}
-	if c.LocalUser != "" && (c.Role != RoleServer || !policy.ValidUser(c.LocalUser) || c.LocalUser == "root" || c.LocalUser == "tsid") {
-		errs = append(errs, errors.New("local_user must name a non-root login account on a server"))
+	if c.Role == Peer && c.LocalUser == "" {
+		errs = append(errs, errors.New("local_user is required"))
+	}
+	if c.PolicyOnly && c.Role != Peer {
+		errs = append(errs, errors.New("policy_only requires a peer configuration"))
+	}
+	if c.LocalUser != "" && (c.Role == RoleClient || !policy.ValidUser(c.LocalUser) || c.LocalUser == "root" || c.LocalUser == "tsid") {
+		errs = append(errs, errors.New("local_user must name a non-root login account"))
 	}
 	if c.Capability == "" || strings.ContainsAny(c.Capability, " \t\n") || !strings.Contains(c.Capability, "/") {
 		errs = append(errs, fmt.Errorf("capability %q must be a namespaced name such as %s", c.Capability, policy.DefaultCapability))

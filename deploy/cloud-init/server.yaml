@@ -15,4 +15,4 @@ packages:
 runcmd:
   - curl -fsSL https://tailscale.com/install.sh | sh
   - tailscale up --authkey=TSKEY --advertise-tags=tag:server
-  - curl -fsSL https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh | sh -s -- --server
+  - curl -fsSL https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh | sh -s -- --policy --local-user deploy

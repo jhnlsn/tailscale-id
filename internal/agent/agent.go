@@ -1,6 +1,5 @@
-// Package agent runs tsid's long-lived process: the server endpoint (on
-// servers), the client loop (everywhere), the netmap watch that drives
-// both, and the heartbeat that lets readers fail closed.
+// Package agent runs both directions of exchange in one process, driven by
+// the same network map and heartbeat.
 package agent
 
 import (
@@ -39,7 +38,7 @@ type Agent struct {
 	Cfg    *config.Config
 	TN     tailnet.Client
 	Log    *slog.Logger
-	Server *exchange.Server // nil for clients
+	Server *exchange.Server // nil only for legacy outbound-only configurations
 	Client *exchange.Client
 	Hooks  *hooks.Hooks
 
@@ -60,7 +59,7 @@ func New(cfg *config.Config, tn tailnet.Client, log *slog.Logger) *Agent {
 	a := &Agent{Cfg: cfg, TN: tn, Log: log,
 		Hooks: &hooks.Hooks{Command: cfg.Hooks.Command, Webhook: cfg.Hooks.Webhook, Log: log}}
 	audit := store.NewAudit(filepath.Join(cfg.StateDir, store.AuditFile))
-	if cfg.Role == config.RoleServer {
+	if cfg.Role != config.RoleClient {
 		a.Server = &exchange.Server{
 			TN: tn, LocalUser: cfg.LocalUser, Capability: cfg.Capability, GrantTTL: cfg.GrantTTL.Duration,
 			StatePath: filepath.Join(cfg.StateDir, store.GrantsFile),
@@ -70,6 +69,15 @@ func New(cfg *config.Config, tn tailnet.Client, log *slog.Logger) *Agent {
 			StateMode:    stateMode(),
 			OnChange:     a.Hooks.Dispatch,
 		}
+		if cfg.Role == config.Peer {
+			// The sshd helper runs under a separate account. Only it and
+			// the login can traverse the state directory on Linux/FreeBSD.
+			a.Server.StateMode = 0644
+			if cfg.PolicyOnly {
+				a.Server.LocalUser = ""
+				a.Server.PolicyAccount = cfg.LocalUser
+			}
+		}
 	}
 	a.Client = &exchange.Client{
 		TN: tn, Port: cfg.Port, Targets: cfg.Targets, StateDir: cfg.StateDir,
@@ -77,7 +85,7 @@ func New(cfg *config.Config, tn tailnet.Client, log *slog.Logger) *Agent {
 		LoginKeys: a.loginKeys,
 	}
 	home, _ := os.UserHomeDir()
-	managed := cfg.Role == config.RoleClient && home != "" && slices.Equal(cfg.LoginKeys, []string{identity.PublicPath(home)})
+	managed := cfg.Role != config.RoleServer && home != "" && slices.Equal(cfg.LoginKeys, []string{identity.PublicPath(home)})
 	if managed {
 		a.Client.IdentityHosts = filepath.Join(filepath.Dir(cfg.LoginKeys[0]), "hosts.conf")
 	}
@@ -144,7 +152,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer a.Hooks.Close()
 	defer a.closeListeners()
 
-	a.Log.Info("tsid agent started", "role", a.Cfg.Role, "shadow", a.Cfg.Shadow, "targets", a.Cfg.Targets, "state_dir", a.Cfg.StateDir)
+	a.Log.Info("tsid agent started", "local_user", a.Cfg.LocalUser, "shadow", a.Cfg.Shadow, "targets", a.Cfg.Targets, "state_dir", a.Cfg.StateDir)
 
 	changes := make(chan struct{}, 1)
 	go a.watch(ctx, changes)

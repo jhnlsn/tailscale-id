@@ -54,7 +54,7 @@ func Run(ctx context.Context, o Options) []Check {
 		out = append(out, Check{Name: name, Level: l, Detail: fmt.Sprintf(f, a...)})
 	}
 	cfg := o.Cfg
-	server := cfg.Role == config.RoleServer
+	server := cfg.Role != config.RoleClient
 
 	// Tailscale.
 	var st *tailnet.Status
@@ -84,7 +84,12 @@ func Run(ctx context.Context, o Options) []Check {
 
 	// Server side.
 	if server {
-		if cfg.Shadow {
+		_, missing := sshd.Binary(o.Env)
+		hostKeys, keyErrs := sshkeys.ReadFiles(cfg.HostKeys)
+		outgoingOnly := missing != nil || !o.Env.Exists(sshd.MainConfig) || len(hostKeys) == 0
+		if outgoingOnly {
+			add("sshd", Warn, "incoming SSH unavailable; re-run sudo tsid install after configuring OpenSSH")
+		} else if cfg.Shadow {
 			add("sshd", Info, "shadow mode: sshd is not wired to tsid")
 		} else if dump, err := sshd.Dump(ctx, o.Env); err != nil {
 			add("sshd", Warn, "cannot read effective sshd config (needs root): %v", firstLine(err.Error()))
@@ -93,10 +98,10 @@ func Run(ctx context.Context, o Options) []Check {
 			if sshd.IsOurs(v, o.Binary) {
 				add("sshd", OK, "AuthorizedKeysCommand is active")
 			} else {
-				add("sshd", Fail, "AuthorizedKeysCommand is %q, not tsid; re-run `tsid install --server`", v)
+				add("sshd", Fail, "AuthorizedKeysCommand is %q, not tsid; re-run `sudo tsid install`", v)
 			}
 		}
-		if o.Env.OS() != "windows" {
+		if !outgoingOnly && o.Env.OS() != "windows" {
 			if err := rootOwnedPath(o.Binary); err != nil {
 				add("binary", Fail, "%v (sshd refuses AuthorizedKeysCommand otherwise)", err)
 			} else {
@@ -106,11 +111,11 @@ func Run(ctx context.Context, o Options) []Check {
 		g, err := store.LoadGrants(filepath.Join(cfg.StateDir, store.GrantsFile))
 		switch {
 		case err != nil:
-			add("heartbeat", Fail, "server state unreadable: %v", err)
+			add("heartbeat", Fail, "grant state unreadable: %v", err)
 		case !store.Fresh(g.Heartbeat, time.Now(), cfg.HeartbeatMaxAge.Duration):
-			add("heartbeat", Fail, "server state is stale (heartbeat %s); is the agent running? authorized-keys fails closed", ago(g.Heartbeat))
+			add("heartbeat", Fail, "grant state is stale (heartbeat %s); is the agent running? authorized-keys fails closed", ago(g.Heartbeat))
 		default:
-			add("heartbeat", OK, "server heartbeat %s, %d account grant(s)", ago(g.Heartbeat), len(g.Nodes))
+			add("heartbeat", OK, "grant heartbeat %s, %d account grant(s)", ago(g.Heartbeat), len(g.Nodes))
 		}
 		if sshd.SELinuxEnabled(o.Env) {
 			out, err := o.Env.Query(ctx, "stat", "-c", "%C", filepath.Join(cfg.StateDir, store.GrantsFile))
@@ -118,13 +123,13 @@ func Run(ctx context.Context, o Options) []Check {
 			case err != nil:
 				add("selinux", Warn, "cannot read the state file's label: %v", firstLine(err.Error()))
 			case !sshd.SELinuxLabelOK(string(out)):
-				add("selinux", Fail, "%s is labelled %s, which sshd cannot read; re-run `tsid install --server`", cfg.StateDir, strings.TrimSpace(string(out)))
+				add("selinux", Fail, "%s is labelled %s, which sshd cannot read; re-run `sudo tsid install`", cfg.StateDir, strings.TrimSpace(string(out)))
 			default:
 				add("selinux", OK, "sshd can read the state files")
 			}
 		}
-		if keys, errs := sshkeys.ReadFiles(cfg.HostKeys); len(keys) == 0 {
-			add("host-keys", Fail, "no readable host keys in %v %v", cfg.HostKeys, errs)
+		if keys, errs := hostKeys, keyErrs; len(keys) == 0 {
+			add("host-keys", Warn, "no readable host keys in %v %v", cfg.HostKeys, errs)
 		} else {
 			add("host-keys", OK, "%d host key(s) published", len(keys))
 		}
@@ -154,11 +159,11 @@ func Run(ctx context.Context, o Options) []Check {
 	h, err := store.LoadHosts(filepath.Join(cfg.StateDir, store.HostsFile))
 	switch {
 	case err != nil:
-		add("client-state", Fail, "client state unreadable: %v", err)
+		add("host-state", Fail, "host state unreadable: %v", err)
 	case !store.Fresh(h.Heartbeat, time.Now(), cfg.HeartbeatMaxAge.Duration):
-		add("client-state", Fail, "client state is stale (heartbeat %s); is the agent running?", ago(h.Heartbeat))
+		add("host-state", Fail, "host state is stale (heartbeat %s); is the agent running?", ago(h.Heartbeat))
 	default:
-		add("client-state", OK, "client heartbeat %s, host keys for %d server(s)", ago(h.Heartbeat), len(h.Hosts))
+		add("host-state", OK, "host heartbeat %s, host keys for %d peer(s)", ago(h.Heartbeat), len(h.Hosts))
 		maxSkew := 0.0
 		for _, r := range h.Receipts {
 			if s := abs(r.ClockSkew); s > maxSkew {

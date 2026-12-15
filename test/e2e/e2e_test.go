@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -18,6 +19,11 @@ import (
 	"time"
 
 	"golang.org/x/net/proxy"
+
+	"github.com/jhnlsn/tailscale-id/internal/agent"
+	"github.com/jhnlsn/tailscale-id/internal/config"
+	"github.com/jhnlsn/tailscale-id/internal/identity"
+	"github.com/jhnlsn/tailscale-id/internal/tailnet"
 )
 
 type grants struct {
@@ -415,5 +421,66 @@ func TestPersonalRotation(t *testing.T) {
 	}
 	if _, err := e.sshWithKey("web", "old_key"); err == nil {
 		t.Fatal("retired key still works")
+	}
+}
+
+// Both tailscaled instances forward into the same loopback namespace.
+// Give each peer its own port and dial the other peer's port through SOCKS.
+func TestBidirectionalPeers(t *testing.T) {
+	e := setup(t, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ports := []int{freePort(t), freePort(t)}
+	for ports[0] == ports[1] {
+		ports[1] = freePort(t)
+	}
+	var peers []*agent.Agent
+	for i, n := range []*node{e.server, e.laptop} {
+		keygen(t, filepath.Join(n.dir, "host_key"))
+		if _, err := identity.Ensure(n.dir, false); err != nil {
+			t.Fatal(err)
+		}
+		cfg := config.Default(config.Peer, n.dir)
+		cfg.LocalUser = e.user
+		cfg.Port = ports[i]
+		cfg.StateDir = filepath.Join(n.dir, "state")
+		cfg.HostKeys = []string{filepath.Join(n.dir, "host_key.pub")}
+		cfg.ExtraSourceAddrs = []string{"127.0.0.1", "::1"}
+		cfg.Socket = filepath.Join(n.dir, "ts.sock")
+		cfg.SOCKS5 = n.socks
+		data, err := cfg.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(n.dir, "config.toml"), string(data))
+		a := agent.New(cfg, tailnet.NewLocal(cfg.Socket), slog.Default())
+		a.Client.Port = ports[1-i]
+		a.SyncTick = time.Second
+		peers = append(peers, a)
+		done := make(chan error, 1)
+		go func() { done <- a.Run(ctx) }()
+		t.Cleanup(func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	waitFor(t, "reciprocal grants and host keys", 90*time.Second, func() bool {
+		for _, a := range peers {
+			if len(a.Server.Grants().Nodes) != 1 || len(a.Client.Hosts().Hosts) != 1 {
+				return false
+			}
+		}
+		return true
+	})
+	for range 2 {
+		e.sshPort = freePort(t)
+		e.startSshd()
+		if out, err := e.sshWithKey(e.server.name, filepath.Join(e.laptop.dir, ".ssh/tsid/id_ed25519")); err != nil {
+			t.Fatalf("%s to %s: %v %s", e.laptop.name, e.server.name, err, out)
+		}
+		e.sshd.stop()
+		e.server, e.laptop = e.laptop, e.server
 	}
 }

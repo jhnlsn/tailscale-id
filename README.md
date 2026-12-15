@@ -1,52 +1,66 @@
 # tsid
 
-Use ordinary OpenSSH between your Tailscale devices. Each client creates a
-dedicated Ed25519 identity, publishes the public key and learns SSH host keys.
-Your existing SSH keys and static `authorized_keys` entries stay untouched.
+Use ordinary OpenSSH between your Tailscale devices. Install the same agent
+on every machine. Each peer creates its own Ed25519 identity, sends its public
+key to eligible peers, and learns their SSH host keys. It also checks incoming
+keys for the local login. Existing SSH keys and static `authorized_keys`
+entries stay untouched.
 
 ## Personal machines
 
-Use this mode for single-user devices you own under the same Tailscale
-account. Local usernames can differ. For example, `john` on a Mac can log in
-as `jhnlsn` on Ubuntu. The receiving machine chooses its local login.
+Use untagged, single-user devices owned by the same Tailscale account.
+Shared devices are excluded. Allow TCP 7843 between peers and the OpenSSH
+port (usually 22) in each direction you want to log in. No app grant is needed.
 
-1. Connect both devices to Tailscale. Allow the client to reach TCP 7843
-   and the OpenSSH port (usually 22). The server must run OpenSSH. Personal
-   mode needs no Tailscale app grant. Tagged and shared devices are excluded.
-2. On the server, sign in as the non-root account you want to use. Keep
-   your existing session open while you test.
+On **each machine**, sign in as the non-root account you want to use and run
+the same command. Keep your current SSH session open while testing.
+
+**From this checkout**, build and install the peer with:
+
+~~~sh
+go build -o tsid ./cmd/tsid
+sudo ./tsid install
+tsid status
+~~~
+
+**Release installer (requires v0.2.0 or later).** The v0.1.0 release uses
+the previous installation flow. Check the [release version](https://github.com/jhnlsn/tailscale-id/releases/latest)
+before using this command.
 
 ```sh
-curl -fsSL https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh | sudo sh -s -- --server --local-user "$(id -un)"
-```
-
-3. On the laptop, run the installer as yourself.
-
-```sh
-curl -fsSL https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh | sh -s -- --client
+curl -fsSL https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh | sudo sh
 tsid status
 ```
 
-4. After a successful exchange, connect with the server's username and
-   Tailscale name. Replace both values in this example.
+The installer uses the account that invoked sudo. It configures OpenSSH if
+available and never enables remote login. If OpenSSH or its host keys are
+missing, outgoing connections still work. After setting up OpenSSH, run
+`sudo tsid install` again to configure incoming logins.
+
+Usernames can differ. After the exchange succeeds, connect using the
+destination's account and Tailscale name. For example, from John’s Mac
+to his Linux machine and back:
 
 ```sh
+# From the Mac
 ssh jhnlsn@web
+# From the Linux machine
+ssh john@mac
 ```
 
-For a preview, download [install.sh](https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh)
-and run `sh install.sh --dry-run --client`. With a package or extracted binary,
-use `sudo tsid install --server --local-user "$(id -un)"` or `tsid install --client`.
-Linux, macOS and FreeBSD builds are available. Windows is unsupported.
+With a package or extracted binary, run `sudo tsid install`. To preview
+the [installer](https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh),
+run `sh install.sh --dry-run`. Linux, macOS and FreeBSD builds are available.
+See [upgrading](docs/operations.md#upgrading) for the migration from v0.1.0.
 
 **Trust boundary.** Everyone able to run software on one of your personal
 devices may be able to publish their own key for the selected login.
 Use this mode only when you trust all users of those devices. See the
 [security model](docs/security.md).
 
-## Rotate the client key
+## Rotate the key
 
-Run `tsid rotate` as the client user, then check `tsid status`. The running
+Run `tsid rotate` as the login user, then check `tsid status`. The running
 agent detects the new public key on its next sync (normally within 10 seconds).
 Keep a session open until you verify a fresh login. An unreachable server
 may still accept the previous key until its grant expires (24 hours by
@@ -55,12 +69,13 @@ default). For a compromised device, revoke it in Tailscale immediately.
 The dedicated private key lives at `~/.ssh/tsid/id_ed25519` with mode 0600.
 Reinstalling preserves it. The installer adds a managed block to
 `~/.ssh/config` so OpenSSH uses this identity for exchanged hosts. The
-client leaves your standard key pairs alone.
+agent leaves your standard key pairs alone.
 
 ## Tagged servers and policy grants
 
-For a tagged server, omit `--local-user` and explicitly select the server
-tag on your client with `--client --targets tag:server`. To reach both
+For a tagged peer, install with `--policy` to require an app grant for
+incoming keys. On machines connecting to it, select its tag with
+`--targets tag:server`. To reach both
 personal and tagged servers, use `--targets autogroup:self,tag:server`.
 Policy mode requires a matching client and server username and an app
 grant. Here is an example for a member of `group:ops` running as `john`.
@@ -87,13 +102,13 @@ See [configuration](docs/configuration.md#capability) and the
 
 | Command | What it does |
 |---|---|
-| `tsid status` | Role, heartbeat, [discovered agents](docs/operations.md#agent-discovery), versions and exchange receipts |
-| `tsid list` | Grants held on a server, host keys held on a client |
+| `tsid status` | Local login, heartbeat, [discovered agents](docs/operations.md#agent-discovery), versions and exchange receipts |
+| `tsid list` | Incoming grants and trusted host keys |
 | `tsid why <fingerprint or user>` | Which node has access, through which grant, until when |
 | `tsid doctor` | Check the installation |
 | `tsid rotate` | Replace the dedicated client key pair |
 | `tsid upgrade` | Upgrade to the latest release |
-| `tsid uninstall` | Remove services and configuration; static keys are untouched |
+| `sudo tsid uninstall` | Remove services and configuration; static keys are untouched |
 
 On Fedora, RHEL and derivatives, `sudo` does not search `/usr/local/bin`; use
 `sudo /usr/local/bin/tsid`.

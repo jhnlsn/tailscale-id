@@ -18,7 +18,7 @@ whatever they give you.
 
 ## Personal mode
 
-A server with `local_user` set accepts only a signed key from a device with
+By default a peer accepts only a signed key from a device with
 the same nonzero Tailscale owner ID. Both peers must be untagged, active
 and free of Tailscale sharing indicators. The client omits its username.
 The server rejects requests that select an account. It checks ownership
@@ -50,7 +50,7 @@ the private key, enable `prove_keys` on clients before enabling
 The client resolves its effective UID to a local username and sends that
 account with its keys. The server intersects the account with the device’s
 grant on every exchange and policy recheck. OpenSSH gets keys only for that
-same account. Two users on one device have separate records. A proof of
+same account. The destination also checks its configured login. A proof of
 possession covers the account, both node IDs, the key and the timestamp.
 
 Tailscale authenticates the device. The username is a client assertion.
@@ -69,7 +69,7 @@ use separate device identities and narrow grants.
 - Capability entries with unknown options are ignored.
 - Public keys are parsed strictly: no options or certificates, RSA of at least
   2048 bits, comments sanitised before they reach `authorized_keys`.
-- Client mode opens no discovery or exchange listener. Server endpoints and
+- Every peer listens for exchanges and discovery. These endpoints and
   optional metrics bind only to this node's active Tailscale IPs. Userspace
   networking uses 127.0.0.1 for local forwarding. All endpoints require
   a verified, unexpired peer through `WhoIs`. Discovery and key exchange
@@ -86,9 +86,14 @@ use separate device identities and narrow grants.
 
 ## Privileges
 
-On Linux and FreeBSD the server agent runs as the unprivileged `tsid` user.
-sshd runs `tsid authorized-keys` as the same user; it only reads local state
-and makes no network calls. Where systemd already looks SSH keys up in user
+The system service runs as the configured login. Key creation and SSH
+configuration in its home directory run with that account’s permissions.
+The SSH helper checks the requested account against the root-owned
+configuration before reading the login’s grant cache. It returns no keys
+for any other account or if the configuration is missing or invalid.
+On Linux and FreeBSD sshd runs `tsid authorized-keys` as the separate
+`tsid` account. On macOS it uses `nobody`. The helper makes no network
+calls. Where systemd already looks SSH keys up in user
 records (`userdbctl`, as on Arch Linux), sshd keeps running `userdbctl` as
 root, as systemd configures it, and `userdbctl` then starts
 `tsid authorized-keys`, which switches to the `tsid` user before reading the
