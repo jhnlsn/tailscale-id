@@ -19,10 +19,11 @@ Unknown settings are an error. Restart the agent after editing:
 | Setting | Default | Meaning |
 |---|---|---|
 | `role` | set by install | `"server"` or `"client"`. A server is also a client. |
+| `local_user` | empty | Server only. Set a non-root account to accept signed keys exclusively from untagged devices with the same Tailscale owner. Empty selects app grants. |
 | `capability` | `github.com/jhnlsn/tailscale-id/cap/ssh` | Capability name read from the tailnet policy. |
 | `port` | `7843` | Exchange port. The grant must allow `tcp:<port>`. |
-| `targets` | `["tag:server"]` | Tags of the peers a client sends its keys to. |
-| `login_keys` | client: `~/.ssh/id_ed25519.pub`, `~/.ssh/id_ecdsa.pub` | Public key files to publish (globs allowed). A server publishes none unless set. |
+| `targets` | `["autogroup:self"]` on clients, empty on servers | Personal devices and/or explicit server tags. |
+| `login_keys` | client: `~/.ssh/tsid/id_ed25519.pub` | Public key files to publish (globs allowed). A server publishes none unless set. |
 | `host_keys` | `["/etc/ssh/ssh_host_*_key.pub"]` | Host public keys a server publishes. |
 | `grant_ttl` | `24h` | A grant not refreshed in this time is dropped. |
 | `refresh_interval` | `30m` | How often a client re-sends its keys. |
@@ -30,7 +31,7 @@ Unknown settings are an error. Restart the agent after editing:
 | `heartbeat_max_age` | `10m` | Server state older than this authorizes nothing. |
 | `shadow` | `false` | Collect grants without wiring sshd. |
 | `require_proof` | `false` | Server: accept a login key only with a signature proving the client holds the private key. |
-| `prove_keys` | `false` | Client: sign each key, using `ssh-agent` or an unencrypted private key beside the `.pub` file. |
+| `prove_keys` | true on clients | Client: sign each key, using `ssh-agent` or an unencrypted private key beside the `.pub` file. |
 | `listen` | every tailnet IP | Server only. Restricts binding to this node’s active Tailscale IPs. An optional port must match `port`. Wildcards, hostnames, LAN addresses and other nodes’ IPs disable the listener. Userspace networking permits only `127.0.0.1` for local forwarding. |
 | `socks5` | | SOCKS5 proxy used to reach peers (userspace `tailscaled`). |
 | `extra_source_addrs` | | Extra addresses in each key's `from=` list. |
@@ -40,7 +41,18 @@ Unknown settings are an error. Restart the agent after editing:
 | `hooks.command` | | Shell command run when a grant changes. |
 | `hooks.webhook` | | URL that receives the same event as JSON. |
 
+## Dedicated identity
+
+The client creates and reuses a dedicated Ed25519 pair in `~/.ssh/tsid`.
+The agent needs the unencrypted private key for unattended proof of possession.
+Personal mode always requires proof. Explicit custom `login_keys` remain
+supported. They are never rotated by tsid. Reinstalling migrates the old
+default pair of public key paths to the dedicated identity without changing
+the originals. Uninstall retains the identity, including with `--purge`.
+
 ## Capability
+
+These rules apply when `local_user` is empty.
 
 ```json
 "app": {

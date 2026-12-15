@@ -9,7 +9,7 @@ Every agent checks visible online peers on the configured exchange port
 (default TCP 7843) with a read-only `GET /v1/info`. Only servers answer.
 The client checks the returned stable node ID against its network map and
 local Tailscale identity lookup. Only peers matching `targets` receive login
-keys. Older servers can still exchange keys without supporting discovery.
+keys. Personal targets must also answer discovery in personal mode. Older servers can still exchange keys without supporting discovery.
 
 `tsid status` shows previously verified servers. `online` means the last
 probe succeeded, `offline` reflects the network map, and `unreachable` means
@@ -28,7 +28,7 @@ and expired peers disappear on the next discovery pass.
 | Situation | What happens |
 |---|---|
 | Agent stopped on a server | Keys keep working until the heartbeat is 10 minutes old, then none are authorized. Static keys still work. |
-| `tailscaled` stopped on a server | Existing grants are kept until their TTL. |
+| `tailscaled` stopped on a server | Personal grants are dropped on recheck. Policy grants are kept until their TTL. |
 | Control plane unreachable | Grants hold until their TTL (24h). |
 | Grant removed or reduced in the policy | Applied within seconds. |
 | Node removed or key expired | Its grants are dropped within seconds. |
@@ -77,7 +77,7 @@ accepted and why anything was rejected.
 Re-run the installer, or `sudo /usr/local/bin/tsid upgrade`. Configuration is
 kept and open SSH sessions survive.
 
-Protocol v2 requires the publishing account. Version 1 agents cannot exchange
+Protocol v2 uses a publishing account for policy mode and an empty account for personal mode. Version 1 agents cannot exchange
 keys with version 2. Keep a working static key or console available, upgrade
 servers first and restart upgraded clients to republish. Servers discard
 old grants without an account. Check `tsid status` and confirm a new login

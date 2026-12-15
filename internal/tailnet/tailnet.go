@@ -19,6 +19,8 @@ var ErrNotFound = errors.New("tailnet: peer not found")
 
 // Node is a tailnet node as seen by the local tailscaled.
 type Node struct {
+	UserID    int64        `json:"user_id,omitempty"`
+	Shared    bool         `json:"shared,omitempty"`
 	StableID  string       `json:"stable_id"`
 	NodeKey   string       `json:"node_key,omitempty"`
 	ShortName string       `json:"short_name,omitempty"` // MagicDNS base name
@@ -29,6 +31,14 @@ type Node struct {
 	Online    bool         `json:"online"`
 	Expired   bool         `json:"expired"`
 	KeyExpiry time.Time    `json:"key_expiry,omitzero"`
+}
+
+// SameOwner relies only on identities reported by local tailscaled. Tagged
+// nodes can share a synthetic user ID and never qualify for personal trust.
+func (n Node) SameOwner(p Node) bool {
+	return n.StableID != "" && p.StableID != "" && n.StableID != p.StableID &&
+		n.UserID > 0 && n.UserID == p.UserID && !n.Expired && !p.Expired &&
+		!n.Shared && !p.Shared && len(n.Tags) == 0 && len(p.Tags) == 0
 }
 
 // Names returns every name and address the node can be reached by: short

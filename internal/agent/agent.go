@@ -22,6 +22,7 @@ import (
 	"github.com/jhnlsn/tailscale-id/internal/config"
 	"github.com/jhnlsn/tailscale-id/internal/exchange"
 	"github.com/jhnlsn/tailscale-id/internal/hooks"
+	"github.com/jhnlsn/tailscale-id/internal/identity"
 	"github.com/jhnlsn/tailscale-id/internal/metrics"
 	"github.com/jhnlsn/tailscale-id/internal/proof"
 	"github.com/jhnlsn/tailscale-id/internal/sshkeys"
@@ -61,7 +62,7 @@ func New(cfg *config.Config, tn tailnet.Client, log *slog.Logger) *Agent {
 	audit := store.NewAudit(filepath.Join(cfg.StateDir, store.AuditFile))
 	if cfg.Role == config.RoleServer {
 		a.Server = &exchange.Server{
-			TN: tn, Capability: cfg.Capability, GrantTTL: cfg.GrantTTL.Duration,
+			TN: tn, LocalUser: cfg.LocalUser, Capability: cfg.Capability, GrantTTL: cfg.GrantTTL.Duration,
 			StatePath: filepath.Join(cfg.StateDir, store.GrantsFile),
 			Shadow:    cfg.Shadow, Audit: audit, Log: log,
 			RequireProof: cfg.RequireProof,
@@ -75,7 +76,12 @@ func New(cfg *config.Config, tn tailnet.Client, log *slog.Logger) *Agent {
 		Refresh: cfg.RefreshInterval.Duration, Audit: audit, Log: log,
 		LoginKeys: a.loginKeys,
 	}
-	if cfg.ProveKeys {
+	home, _ := os.UserHomeDir()
+	managed := cfg.Role == config.RoleClient && home != "" && slices.Equal(cfg.LoginKeys, []string{identity.PublicPath(home)})
+	if managed {
+		a.Client.IdentityHosts = filepath.Join(filepath.Dir(cfg.LoginKeys[0]), "hosts.conf")
+	}
+	if managed || cfg.ProveKeys || slices.Contains(cfg.Targets, "autogroup:self") {
 		a.Client.Signer = proof.Local(cfg.LoginKeys)
 	}
 	if cfg.SOCKS5 != "" {
@@ -113,8 +119,20 @@ func (a *Agent) Run(ctx context.Context) error {
 		if err := a.Server.Load(); err != nil {
 			return err
 		}
+		if a.Cfg.LocalUser != "" {
+			a.recheck(ctx)
+		}
 		if err := a.Server.Heartbeat(); err != nil {
 			return fmt.Errorf("writing server state: %w", err)
+		}
+	}
+	if a.Client.IdentityHosts != "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		if _, err := identity.Ensure(home, false); err != nil {
+			return err
 		}
 	}
 	if err := a.Client.Load(); err != nil {

@@ -16,6 +16,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/jhnlsn/tailscale-id/internal/identity"
 	"github.com/jhnlsn/tailscale-id/internal/policy"
 )
 
@@ -62,6 +63,7 @@ func (d Duration) MarshalText() ([]byte, error) { return []byte(d.String()), nil
 
 // Config is the agent configuration.
 type Config struct {
+	LocalUser  string `toml:"local_user"`
 	Role       string `toml:"role"`
 	Capability string `toml:"capability"`
 	Port       int    `toml:"port"`
@@ -83,7 +85,7 @@ type Config struct {
 	// unencrypted private key next to the .pub file.
 	ProveKeys bool `toml:"prove_keys"`
 
-	// Targets are the peer tags a client exchanges with.
+	// Targets selects same-owner devices and/or explicitly trusted server tags.
 	Targets []string `toml:"targets"`
 	// LoginKeys are public key files (globs allowed) to publish.
 	LoginKeys []string `toml:"login_keys"`
@@ -123,7 +125,7 @@ func Default(role, home string) *Config {
 		Role:            role,
 		Capability:      policy.DefaultCapability,
 		Port:            DefaultPort,
-		Targets:         []string{"tag:server"},
+		Targets:         []string{"autogroup:self"},
 		HostKeys:        []string{"/etc/ssh/ssh_host_*_key.pub"},
 		GrantTTL:        Duration{24 * time.Hour},
 		RefreshInterval: Duration{30 * time.Minute},
@@ -136,14 +138,13 @@ func Default(role, home string) *Config {
 	switch role {
 	case RoleServer:
 		c.StateDir = SystemStateDir
+		c.Targets = []string{}
 	default:
 		c.Role = RoleClient
 		c.StateDir = UserStateDir(home)
 		if home != "" {
-			c.LoginKeys = []string{
-				filepath.Join(home, ".ssh", "id_ed25519.pub"),
-				filepath.Join(home, ".ssh", "id_ecdsa.pub"),
-			}
+			c.LoginKeys = []string{identity.PublicPath(home)}
+			c.ProveKeys = true
 		}
 	}
 	return c
@@ -225,6 +226,9 @@ func (c *Config) Validate() error {
 	if c.Role != RoleServer && c.Role != RoleClient {
 		errs = append(errs, fmt.Errorf("role must be %q or %q, got %q", RoleServer, RoleClient, c.Role))
 	}
+	if c.LocalUser != "" && (c.Role != RoleServer || !policy.ValidUser(c.LocalUser) || c.LocalUser == "root" || c.LocalUser == "tsid") {
+		errs = append(errs, errors.New("local_user must name a non-root login account on a server"))
+	}
 	if c.Capability == "" || strings.ContainsAny(c.Capability, " \t\n") || !strings.Contains(c.Capability, "/") {
 		errs = append(errs, fmt.Errorf("capability %q must be a namespaced name such as %s", c.Capability, policy.DefaultCapability))
 	}
@@ -232,8 +236,8 @@ func (c *Config) Validate() error {
 		errs = append(errs, fmt.Errorf("port %d out of range", c.Port))
 	}
 	for _, t := range c.Targets {
-		if !strings.HasPrefix(t, "tag:") {
-			errs = append(errs, fmt.Errorf("target %q must be a tag (tag:name)", t))
+		if t != "autogroup:self" && !strings.HasPrefix(t, "tag:") {
+			errs = append(errs, fmt.Errorf("target %q must be autogroup:self or a tag (tag:name)", t))
 		}
 	}
 	for _, a := range c.ExtraSourceAddrs {

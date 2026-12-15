@@ -8,10 +8,10 @@ working and lockout risk is low. The bigger risk is granting more than you
 meant to, which is what shadow mode is for.
 
 1. **Policy.** Add the grant with the app capability and `tcp:7843`
-   ([README](../README.md#1-allow-it-in-the-tailnet-policy)). Nothing changes
+   ([README](../README.md#tagged-servers-and-policy-grants)). Nothing changes
    yet.
 
-2. **Admin laptops.** `install.sh --client`. Keys are published, but nothing
+2. **Admin laptops.** `install.sh --client --targets tag:server`. Keys are published, but nothing
    uses them yet.
 
 3. **A canary server in shadow mode.** `install.sh --server --shadow`. The

@@ -36,6 +36,7 @@ const GrantSchemaVersion = 2
 
 // NodeGrant holds one publishing account on one client node.
 type NodeGrant struct {
+	OwnerID   int64         `json:"owner_id,omitempty"`
 	Account   string        `json:"account"`
 	StableID  string        `json:"stable_id"`
 	Name      string        `json:"name"`

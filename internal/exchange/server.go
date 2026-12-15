@@ -38,6 +38,7 @@ type GrantEvent struct {
 
 // Server holds the grants this node has accepted and answers exchanges.
 type Server struct {
+	LocalUser  string // Personal mode: the receiving machine chooses this login.
 	TN         tailnet.Client
 	Capability string
 	GrantTTL   time.Duration
@@ -136,6 +137,11 @@ func (s *Server) Load() error {
 	for _, entries := range []map[string]*store.NodeGrant{g.Nodes, g.Pending} {
 		for id, ng := range entries {
 			if ng == nil || !policy.ValidUser(ng.Account) || id != grantID(ng.StableID, ng.Account) {
+				delete(entries, id)
+				continue
+			}
+			// Never carry approvals between personal and policy mode.
+			if (ng.OwnerID != 0) != (s.LocalUser != "") || (s.LocalUser != "" && ng.Account != s.LocalUser) {
 				delete(entries, id)
 			}
 		}
@@ -347,13 +353,23 @@ func (s *Server) serveExchange(w http.ResponseWriter, r *http.Request, who *tail
 		s.fail(w, http.StatusForbidden, "node key expired", base)
 		return
 	}
-	if !policy.ValidUser(req.Account) {
+	st, err := s.TN.Status(r.Context())
+	if err != nil || !st.Running() || st.Self.Expired || st.Self.StableID == "" {
+		s.fail(w, http.StatusServiceUnavailable, "local identity unavailable", base)
+		return
+	}
+	if s.LocalUser != "" {
+		if req.Account != "" || !st.Self.SameOwner(who.Node) {
+			s.fail(w, http.StatusForbidden, "personal exchange requires the same Tailscale owner and no destination account", base)
+			return
+		}
+	} else if !policy.ValidUser(req.Account) {
 		s.fail(w, http.StatusBadRequest, "missing or invalid publishing account", base)
 		return
 	}
 	s.Stats.exchange()
 
-	resp := s.apply(who, req, ev)
+	resp := s.apply(who, req, ev, st.Self)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -380,13 +396,22 @@ func (s *Server) canPend(node string) bool {
 }
 
 // apply evaluates one exchange and updates the stored grant.
-func (s *Server) apply(who *tailnet.WhoIs, req *Request, ev *store.Evidence) *Response {
+func (s *Server) apply(who *tailnet.WhoIs, req *Request, ev *store.Evidence, self tailnet.Node) *Response {
 	now := s.now().UTC()
 	rc := Receipt{AcceptedUsers: []string{}, AcceptedKeys: []string{}, Shadow: s.Shadow}
 
-	serverID := selfID(s.TN)
+	serverID := self.StableID
+	account := req.Account
+	var ownerID int64
 	grant, problems := policy.Evaluate(who.Caps)
-	grant = accountGrant(grant, req.Account)
+	if s.LocalUser != "" {
+		account = s.LocalUser
+		ownerID = self.UserID
+		grant = policy.Grant{account: nil}
+		problems = nil
+	} else {
+		grant = accountGrant(grant, account)
+	}
 	for _, p := range problems {
 		rc.Rejected = append(rc.Rejected, Rejection{Reason: p.String()})
 	}
@@ -406,7 +431,7 @@ func (s *Server) apply(who *tailnet.WhoIs, req *Request, ev *store.Evidence) *Re
 		if seen[k.String()] {
 			continue
 		}
-		if s.RequireProof || lk.Proof != nil {
+		if s.LocalUser != "" || s.RequireProof || lk.Proof != nil {
 			if err := proof.Verify(lk.Proof, req.NodeID, serverID, req.Account, k, now); err != nil {
 				reason := err.Error()
 				if lk.Proof == nil {
@@ -428,7 +453,7 @@ func (s *Server) apply(who *tailnet.WhoIs, req *Request, ev *store.Evidence) *Re
 
 	var dropReason string
 	switch {
-	case len(who.Caps) == 0:
+	case s.LocalUser == "" && len(who.Caps) == 0:
 		dropReason = "no tsid capability for this source"
 	case len(grant) == 0:
 		dropReason = "publishing account not granted"
@@ -438,14 +463,14 @@ func (s *Server) apply(who *tailnet.WhoIs, req *Request, ev *store.Evidence) *Re
 
 	s.mu.Lock()
 	s.ensure()
-	id := grantID(who.Node.StableID, req.Account)
+	id := grantID(who.Node.StableID, account)
 	prev := s.grants.Nodes[id]
 	var event GrantEvent
 	delete(s.grants.Pending, id)
 	if dropReason != "" {
 		rc.Rejected = append(rc.Rejected, Rejection{Reason: dropReason})
 		if len(grant) == 0 && len(keys) > 0 && s.canPend(who.Node.StableID) {
-			s.grants.Pending[id] = &store.NodeGrant{Account: req.Account,
+			s.grants.Pending[id] = &store.NodeGrant{Account: account, OwnerID: ownerID,
 				StableID: who.Node.StableID, Name: who.Node.ShortName, UserLogin: who.Node.UserLogin,
 				IPs: append([]netip.Addr(nil), who.Node.IPs...), Users: policy.Grant{}, Keys: keys,
 				FirstSeen: now, Refreshed: now, Rechecked: now, Expires: now.Add(s.GrantTTL),
@@ -456,7 +481,7 @@ func (s *Server) apply(who *tailnet.WhoIs, req *Request, ev *store.Evidence) *Re
 			event = GrantEvent{Event: store.EventGrantDropped, Node: prev.StableID, Name: prev.Name, Reason: dropReason}
 		}
 	} else {
-		ng := &store.NodeGrant{Account: req.Account,
+		ng := &store.NodeGrant{Account: account, OwnerID: ownerID,
 			StableID:  who.Node.StableID,
 			Name:      who.Node.ShortName,
 			UserLogin: who.Node.UserLogin,
@@ -510,19 +535,8 @@ func (s *Server) apply(who *tailnet.WhoIs, req *Request, ev *store.Evidence) *Re
 			hk = append(hk, k.String())
 		}
 	}
-	var names []string
-	if st, err := s.TN.Status(context.Background()); err == nil {
-		names = st.Self.Names()
-	}
+	names := self.Names()
 	return &Response{Proto: Proto, NodeID: serverID, HostKeys: hk, Names: names, Receipt: rc}
-}
-
-func selfID(tn tailnet.Client) string {
-	st, err := tn.Status(context.Background())
-	if err != nil {
-		return ""
-	}
-	return st.Self.StableID
 }
 
 func fps(keys []sshkeys.Key) []string {
@@ -549,10 +563,8 @@ func (s *Server) Recheck(ctx context.Context) (bool, error) {
 	// While tailscaled is stopped or still starting, WhoIs finds nobody.
 	// That says nothing about who is on the tailnet, so keep grants (the TTL
 	// still bounds them) instead of dropping every one.
-	netmapUsable := true
-	if st, err := s.TN.Status(ctx); err != nil || !st.Running() {
-		netmapUsable = false
-	}
+	st, statusErr := s.TN.Status(ctx)
+	netmapUsable := statusErr == nil && st.Running()
 
 	s.mu.Lock()
 	s.ensure()
@@ -573,12 +585,18 @@ func (s *Server) Recheck(ctx context.Context) (bool, error) {
 		switch {
 		case now.After(ng.Expires):
 			r.drop = "grant TTL expired without a refresh"
+		case !netmapUsable && ng.OwnerID != 0:
+			r.drop = "personal identity unavailable"
 		case !netmapUsable:
 			continue
 		case len(ng.IPs) == 0:
 			r.drop = "no tailnet addresses"
 		default:
 			who, err := s.TN.WhoIs(ctx, ng.IPs[0].String(), s.Capability)
+			if err != nil && ng.OwnerID != 0 {
+				r.drop = "personal peer identity unavailable"
+				break
+			}
 			if errors.Is(err, tailnet.ErrNotFound) {
 				r.drop = "node left the tailnet"
 				break
@@ -596,6 +614,13 @@ func (s *Server) Recheck(ctx context.Context) (bool, error) {
 				r.drop = "address now belongs to another node"
 			case who.Node.Expired:
 				r.drop = "node key expired"
+			case ng.OwnerID != 0:
+				if ng.OwnerID != st.Self.UserID || !st.Self.SameOwner(who.Node) || ng.Account != s.LocalUser {
+					r.drop = "personal trust changed"
+				} else {
+					r.users = policy.Grant{ng.Account: nil}
+					r.ips = append([]netip.Addr(nil), who.Node.IPs...)
+				}
 			default:
 				r.users, _ = policy.Evaluate(who.Caps)
 				r.users = accountGrant(r.users, ng.Account)

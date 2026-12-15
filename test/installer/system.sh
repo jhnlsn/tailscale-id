@@ -198,6 +198,7 @@ L=/home/tester/tsid
 as_user tester "mkdir -p $L && ssh-keygen -q -t ed25519 -N '' -f $L/key && chmod 600 $L/key"
 cat >"$L/config.toml" <<EOF
 role = "client"
+targets = ["tag:server"]
 socket = "$W/laptop.sock"
 socks5 = "127.0.0.1:1055"
 state_dir = "$L/state"

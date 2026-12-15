@@ -9,14 +9,28 @@ tsid **trusts the tailnet**. It relies on:
 | A connection from a tailnet IP comes from the node that owns it | WireGuard and the netmap |
 | That node's stable ID, owner and tags | LocalAPI `WhoIs` |
 | Which nodes are members and which have expired | LocalAPI and the IPN bus |
-| Who may log in as whom | Tailnet policy: network rules plus the app capability |
+| SSH login | The configured local account and same owner, or an explicit policy grant |
 
 Whoever controls the tailnet (its admins, or anyone who can edit the policy or
 add a node) can grant SSH access. Turn on device approval, key expiry and, if
 you want protection from the control plane itself, Tailnet Lock. tsid inherits
 whatever they give you.
 
-## Limiting key submissions
+## Personal mode
+
+A server with `local_user` set accepts only a signed key from a device with
+the same nonzero Tailscale owner ID. Both peers must be untagged, active
+and free of Tailscale sharing indicators. The client omits its username.
+The server rejects requests that select an account. It checks ownership
+again on network changes and every five seconds, dropping the personal
+grant if identity verification fails. Tagged servers require policy mode.
+
+Trust every user on a personal device. The signature proves possession of
+a key, not which human controls it. Tailscale authenticates the device owner.
+Private keys are unencrypted for unattended operation and protected by
+local filesystem permissions.
+
+## Limiting key submissions in policy mode
 
 Restrict TCP 7843 and the SSH app capability to the intended internal group.
 Review overlapping grants and ACLs, including wildcard rules. Tailscale
@@ -31,7 +45,7 @@ and cannot submit or activate keys. For proof that a submitter controls
 the private key, enable `prove_keys` on clients before enabling
 `require_proof` on servers.
 
-## Client account scope
+## Client account scope in policy mode
 
 The client resolves its effective UID to a local username and sends that
 account with its keys. The server intersects the account with the device’s

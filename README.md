@@ -1,31 +1,69 @@
 # tsid
 
-`tsid` is a small agent that distributes SSH keys between nodes on a
-[Tailscale](https://tailscale.com) tailnet, so plain OpenSSH works across it
-without Tailscale SSH and without a central key server.
+Use ordinary OpenSSH between your Tailscale devices. Each client creates a
+dedicated Ed25519 identity, publishes the public key and learns SSH host keys.
+Your existing SSH keys and static `authorized_keys` entries stay untouched.
 
-- Laptops and servers publish their SSH **login keys**. A server accepts them
-  only for the account matching the publishing process’s username, and only
-  when the tailnet policy permits that account.
-- Servers publish their SSH **host keys**. Clients trust them automatically,
-  so there is no "are you sure you want to continue connecting?" prompt.
-- Access is defined in the tailnet policy file. Each server enforces it with
-  stock `sshd`.
-- Removing a grant or a node revokes access within seconds.
+## Personal machines
 
-`tsid` trusts your tailnet. Whoever controls the tailnet policy controls SSH
-access. See [docs/security.md](docs/security.md).
+Use this mode for single-user devices you own under the same Tailscale
+account. Local usernames can differ. For example, `john` on a Mac can log in
+as `jhnlsn` on Ubuntu. The receiving machine chooses its local login.
 
-## Requirements
+1. Connect both devices to Tailscale. Allow the client to reach TCP 7843
+   and the OpenSSH port (usually 22). The server must run OpenSSH. Personal
+   mode needs no Tailscale app grant. Tagged and shared devices are excluded.
+2. On the server, sign in as the non-root account you want to use. Keep
+   your existing session open while you test.
 
-- Tailscale installed and connected on every node (`tailscale up`).
-- Servers: Linux, macOS or FreeBSD with OpenSSH. Windows is not supported.
-- Clients: OpenSSH 8.5 or later for `KnownHostsCommand`; older versions get a
-  managed known_hosts file.
+```sh
+curl -fsSL https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh | sudo sh -s -- --server --local-user "$(id -un)"
+```
 
-## Set up
+3. On the laptop, run the installer as yourself.
 
-### 1. Allow it in the tailnet policy
+```sh
+curl -fsSL https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh | sh -s -- --client
+tsid status
+```
+
+4. After a successful exchange, connect with the server's username and
+   Tailscale name. Replace both values in this example.
+
+```sh
+ssh jhnlsn@web
+```
+
+For a preview, download [install.sh](https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh)
+and run `sh install.sh --dry-run --client`. With a package or extracted binary,
+use `sudo tsid install --server --local-user "$(id -un)"` or `tsid install --client`.
+Linux, macOS and FreeBSD builds are available. Windows is unsupported.
+
+**Trust boundary.** Everyone able to run software on one of your personal
+devices may be able to publish their own key for the selected login.
+Use this mode only when you trust all users of those devices. See the
+[security model](docs/security.md).
+
+## Rotate the client key
+
+Run `tsid rotate` as the client user, then check `tsid status`. The running
+agent detects the new public key on its next sync (normally within 10 seconds).
+Keep a session open until you verify a fresh login. An unreachable server
+may still accept the previous key until its grant expires (24 hours by
+default). For a compromised device, revoke it in Tailscale immediately.
+
+The dedicated private key lives at `~/.ssh/tsid/id_ed25519` with mode 0600.
+Reinstalling preserves it. The installer adds a managed block to
+`~/.ssh/config` so OpenSSH uses this identity for exchanged hosts. The
+client leaves your standard key pairs alone.
+
+## Tagged servers and policy grants
+
+For a tagged server, omit `--local-user` and explicitly select the server
+tag on your client with `--client --targets tag:server`. To reach both
+personal and tagged servers, use `--targets autogroup:self,tag:server`.
+Policy mode requires a matching client and server username and an app
+grant. Here is an example for a member of `group:ops` running as `john`.
 
 ```json
 "grants": [
@@ -42,40 +80,8 @@ access. See [docs/security.md](docs/security.md).
 ]
 ```
 
-Run the client as your own user. For example, a client running as `john`
-publishes keys only for `john` on the server. The account must exist there
-and be listed in `users`. Restrict the grant to the accounts you trust that
-device to claim. See
-[docs/configuration.md](docs/configuration.md#capability).
-
-### 2. Install
-
-```sh
-# On each server (needs root)
-curl -fsSL https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh | sudo sh -s -- --server
-
-# On your laptop (run as yourself)
-curl -fsSL https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh | sh -s -- --client
-```
-
-To read the script before running it:
-
-```sh
-curl -fsSLO https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh
-less install.sh
-sh install.sh --dry-run --client
-```
-
-`.deb`, `.rpm` and `.apk` packages are attached to each release. After
-installing one, run `sudo tsid install --server` or `tsid install --client`.
-
-### 3. Connect
-
-```sh
-ssh john@web
-```
-
-On an existing fleet, start with shadow mode: [docs/rollout.md](docs/rollout.md).
+See [configuration](docs/configuration.md#capability) and the
+[rollout guide](docs/rollout.md) before granting access.
 
 ## Commands
 
@@ -85,6 +91,7 @@ On an existing fleet, start with shadow mode: [docs/rollout.md](docs/rollout.md)
 | `tsid list` | Grants held on a server, host keys held on a client |
 | `tsid why <fingerprint or user>` | Which node has access, through which grant, until when |
 | `tsid doctor` | Check the installation |
+| `tsid rotate` | Replace the dedicated client key pair |
 | `tsid upgrade` | Upgrade to the latest release |
 | `tsid uninstall` | Remove services and configuration; static keys are untouched |
 

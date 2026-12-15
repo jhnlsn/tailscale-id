@@ -54,6 +54,7 @@ func (e *env) clientConfig() string {
 	return fmt.Sprintf(`role = "client"
 socket = "ts.sock"
 state_dir = "state"
+targets = ["tag:server"]
 socks5 = %q
 login_keys = ["id_ed25519.pub"]
 refresh_interval = "10s"
@@ -120,6 +121,9 @@ KbdInteractiveAuthentication no
 // ssh logs in from the laptop node to host over the tailnet, with strict
 // host key checking against only what tsid supplies.
 func (e *env) ssh(host string) (string, error) {
+	return e.sshWithKey(host, "id_ed25519")
+}
+func (e *env) sshWithKey(host, key string) (string, error) {
 	write(e.t, filepath.Join(e.server.dir, "authorized_keys"), e.authorizedKeys(e.user))
 	d := e.laptop.dir
 	write(e.t, filepath.Join(d, "empty"), "")
@@ -129,7 +133,7 @@ func (e *env) ssh(host string) (string, error) {
 		"-o", "KnownHostsCommand="+e.b.tsid+" known-hosts --state-dir "+filepath.Join(d, "state")+" %H",
 		"-o", "ProxyCommand="+e.b.tailscale+" --socket=ts.sock nc %h %p",
 		"-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "ConnectTimeout=15",
-		"-i", "id_ed25519", "-p", strconv.Itoa(e.sshPort),
+		"-i", key, "-p", strconv.Itoa(e.sshPort),
 		e.user+"@"+host, "echo tsid-ok")
 	cmd.Dir = d
 	out, err := cmd.CombinedOutput()
@@ -160,7 +164,7 @@ func (e *env) post(body string) (int, string) {
 }
 
 func TestTailnet(t *testing.T) {
-	e := setup(t)
+	e := setup(t, false)
 	keygen(t, filepath.Join(e.server.dir, "host_key"))
 	keygen(t, filepath.Join(e.laptop.dir, "id_ed25519"))
 	e.startSshd()
@@ -373,4 +377,43 @@ func TestTailnet(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Personal servers choose their own account. No app capabilities are present.
+func TestPersonalRotation(t *testing.T) {
+	e := setup(t, true)
+	keygen(t, filepath.Join(e.server.dir, "host_key"))
+	e.startSshd()
+	e.server.startAgent(e.serverConfig() + fmt.Sprintf("local_user = %q\n", e.user))
+	waitFor(t, "personal server", 20*time.Second, func() bool { return strings.Contains(e.server.agent.log.String(), "listening") })
+	home := e.laptop.dir
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	cfg := fmt.Sprintf("role = \"client\"\nsocket = \"ts.sock\"\nstate_dir = \"state\"\nsocks5 = %q\nrefresh_interval = \"10s\"\n", e.laptop.socks)
+	write(t, filepath.Join(home, ".config/tsid/config.toml"), cfg)
+	e.laptop.startAgent(cfg)
+	waitFor(t, "personal grant", 60*time.Second, e.granted)
+	if e.authorizedKeys("root") != "" {
+		t.Fatal("granted root")
+	}
+	key := filepath.Join(home, ".ssh/tsid/id_ed25519")
+	before, err := os.ReadFile(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(home, "old_key"), string(before))
+	if out, err := e.sshWithKey("web", key); err != nil {
+		t.Fatalf("personal login: %v %s", err, out)
+	}
+	old := e.authorizedKeys(e.user)
+	if out, err := e.laptop.tsid("rotate"); err != nil {
+		t.Fatalf("rotate: %v %s", err, out)
+	}
+	waitFor(t, "new key", 40*time.Second, func() bool { v := e.authorizedKeys(e.user); return v != "" && v != old })
+	if out, err := e.sshWithKey("web", key); err != nil {
+		t.Fatalf("rotated login: %v %s", err, out)
+	}
+	if _, err := e.sshWithKey("web", "old_key"); err == nil {
+		t.Fatal("retired key still works")
+	}
 }

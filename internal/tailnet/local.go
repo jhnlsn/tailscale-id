@@ -58,6 +58,8 @@ func convertStatus(st *ipnstate.Status) *Status {
 func fromPeerStatus(ps *ipnstate.PeerStatus, st *ipnstate.Status) Node {
 	n := Node{
 		StableID: string(ps.ID),
+		UserID:   int64(ps.UserID),
+		Shared:   ps.AltSharerUserID != 0,
 		NodeKey:  ps.PublicKey.String(),
 		DNSName:  strings.TrimSuffix(ps.DNSName, "."),
 		IPs:      append([]netip.Addr(nil), ps.TailscaleIPs...),
@@ -66,6 +68,7 @@ func fromPeerStatus(ps *ipnstate.PeerStatus, st *ipnstate.Status) Node {
 	}
 	if ps.KeyExpiry != nil {
 		n.KeyExpiry = *ps.KeyExpiry
+		n.Expired = n.Expired || (!n.KeyExpiry.IsZero() && time.Now().After(n.KeyExpiry))
 	}
 	n.ShortName = shortName(n.DNSName, ps.HostName)
 	if ps.Tags != nil {
@@ -101,6 +104,8 @@ func (l *Local) WhoIs(ctx context.Context, addr, capName string) (*WhoIs, error)
 	n := res.Node
 	out := &WhoIs{Node: Node{
 		StableID: string(n.StableID),
+		UserID:   int64(n.User),
+		Shared:   n.Sharer != 0,
 		NodeKey:  n.Key.String(),
 		DNSName:  strings.TrimSuffix(n.Name, "."),
 		Tags:     append([]string(nil), n.Tags...),

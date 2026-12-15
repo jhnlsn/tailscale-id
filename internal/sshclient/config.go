@@ -100,10 +100,13 @@ func DisableSystem(e *sys.Env) error {
 
 // EnableUser adds a marked block at the top of ~/.ssh/config. home is a
 // real path (not mapped through Env.Root by the caller).
-func EnableUser(ctx context.Context, e *sys.Env, bin, home, stateDir string) error {
+func EnableUser(ctx context.Context, e *sys.Env, bin, home, stateDir string, managed bool) error {
 	p := filepath.Join(home, ".ssh", "config")
 	cur, _ := e.ReadFile(p)
 	stanza := UserStanza(bin, SupportsKnownHostsCommand(ctx, e), stateDir)
+	if managed {
+		stanza = "Include ~/.ssh/tsid/hosts.conf\n" + stanza
+	}
 	if err := e.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
 		return err
 	}

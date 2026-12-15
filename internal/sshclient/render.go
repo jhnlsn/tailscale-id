@@ -118,3 +118,16 @@ func patternFor(h string) string {
 	}
 	return n
 }
+
+// IdentityHosts limits the dedicated key to verified server names and IPs.
+// Only literal patterns from our local network map may enter ssh_config.
+func IdentityHosts(w io.Writer, h *store.Hosts) {
+	fmt.Fprintln(w, "# Managed by tsid.")
+	for _, e := range h.SortedHosts() {
+		names := lowerAll(e.Names)
+		if len(names) == 0 || len(e.HostKeys) == 0 {
+			continue
+		}
+		fmt.Fprintf(w, "Host %s\n  IdentityFile ~/.ssh/tsid/id_ed25519\n  IdentitiesOnly yes\n", strings.Join(names, " "))
+	}
+}

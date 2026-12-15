@@ -398,7 +398,7 @@ func (n *node) tsidDebug(args ...string) (string, error) {
 	return string(out), err
 }
 
-func setup(t *testing.T) *env {
+func setup(t *testing.T, personal bool) *env {
 	base := os.Getenv("E2E_DIR")
 	root, err := os.MkdirTemp(base, "tsid-e2e-")
 	if err != nil {
@@ -412,7 +412,11 @@ func setup(t *testing.T) *env {
 	e := &env{t: t, root: root, user: u.Username, b: findBins(t, root), sshPort: freePort(t)}
 
 	e.startHeadscale()
-	e.setPolicy(e.userCap(""))
+	if personal {
+		write(t, e.policy, `{"grants":[{"src":["*"],"dst":["*"],"ip":["*"]}]}`)
+	} else {
+		e.setPolicy(e.userCap(""))
+	}
 	e.hs = e.start("headscale", filepath.Join(root, "hs"), nil, e.b.headscale, "-c", e.hsConfig, "serve")
 	waitFor(t, "headscale", 20*time.Second, func() bool {
 		_, err := run(filepath.Join(root, "hs"), e.b.headscale, "-c", e.hsConfig, "users", "list")
@@ -422,7 +426,11 @@ func setup(t *testing.T) *env {
 	laptopID := e.createUser("laptop")
 
 	e.server = e.newNode("web")
-	e.server.up(e.authKey("--tags", "tag:server"))
+	if personal {
+		e.server.up(e.authKey("--user", strconv.Itoa(laptopID)))
+	} else {
+		e.server.up(e.authKey("--tags", "tag:server"))
+	}
 	e.laptop = e.newNode("laptop")
 	e.laptop.up(e.authKey("--user", strconv.Itoa(laptopID)))
 	return e

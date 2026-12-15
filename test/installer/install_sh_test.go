@@ -135,8 +135,8 @@ func TestInstallScript(t *testing.T) {
 			})
 			t.Run("server install passes flags through", func(t *testing.T) {
 				s := newSandbox(t, shell)
-				out, err := s.run([]string{"FAKE_UID=0"}, "--server", "--shadow", "--targets", "tag:a,tag:b")
-				if err != nil || !strings.Contains(s.calls(), "tsid install --server --shadow --targets tag:a,tag:b\n") {
+				out, err := s.run([]string{"FAKE_UID=0"}, "--server", "--shadow", "--local-user", "john", "--targets", "tag:a,tag:b")
+				if err != nil || !strings.Contains(s.calls(), "tsid install --server --shadow --local-user john --targets tag:a,tag:b\n") {
 					t.Fatalf("%v\n%s\n%s", err, s.calls(), out)
 				}
 			})

@@ -89,6 +89,7 @@ func TestAgentsEndToEnd(t *testing.T) {
 	srv := New(sc, srvTN, log)
 
 	cc := config.Default(config.RoleClient, "")
+	cc.Targets = []string{"tag:server"}
 	cc.StateDir = filepath.Join(dir, "cli")
 	cc.Port = port
 	cc.LoginKeys = []string{loginKey}

@@ -14,7 +14,7 @@ func TestDefaults(t *testing.T) {
 		t.Fatalf("server defaults %+v", s)
 	}
 	c := Default(RoleClient, "/home/x")
-	if len(c.LoginKeys) != 2 || !strings.HasPrefix(c.StateDir, "/home/x") {
+	if len(c.LoginKeys) != 1 || c.LoginKeys[0] != "/home/x/.ssh/tsid/id_ed25519.pub" || !strings.HasPrefix(c.StateDir, "/home/x") {
 		t.Fatalf("client defaults %+v", c)
 	}
 	if err := s.Validate(); err != nil {

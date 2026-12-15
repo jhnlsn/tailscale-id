@@ -30,6 +30,7 @@ var commands []command
 func init() {
 	commands = []command{
 		{name: "agent", summary: "Run the agent (started by the service manager)", run: cmdAgent},
+		{name: "rotate", summary: "Replace the dedicated client SSH key pair", run: cmdRotate},
 		{name: "status", summary: "Show role, heartbeat, peers contacted and receipts", run: cmdStatus},
 		{name: "list", summary: "List grants held (server) and host keys held (client)", run: cmdList},
 		{name: "why", summary: "Explain why a key or user has access: why <SHA256:fingerprint|user>", run: cmdWhy},
@@ -45,7 +46,7 @@ func init() {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprintf(w, "tsid distributes SSH keys across a tailnet, authorized by the tailnet policy file.\n\nUsage: tsid <command> [flags]\n\nCommands:\n")
+	fmt.Fprintf(w, "tsid distributes SSH keys across a tailnet, using same-owner trust or explicit policy grants.\n\nUsage: tsid <command> [flags]\n\nCommands:\n")
 	for _, c := range commands {
 		if !c.hidden {
 			fmt.Fprintf(w, "  %-16s %s\n", c.name, c.summary)

@@ -25,9 +25,10 @@ import (
 
 // Client pushes login keys to servers and collects their host keys.
 type Client struct {
-	TN      tailnet.Client
-	Port    int
-	Targets []string
+	IdentityHosts string // Optional OpenSSH Include for the dedicated client identity.
+	TN            tailnet.Client
+	Port          int
+	Targets       []string
 	// LoginKeys returns the keys to publish.
 	LoginKeys func() []sshkeys.Key
 	// Signer, if set, proves possession of each published key.
@@ -154,6 +155,13 @@ func (c *Client) persistLocked() error {
 	if err := store.WriteJSON(c.HostsPath(), c.hosts, 0o644); err != nil {
 		return err
 	}
+	if c.IdentityHosts != "" {
+		var hosts bytes.Buffer
+		sshclient.IdentityHosts(&hosts, c.hosts)
+		if err := store.WriteFileAtomic(c.IdentityHosts, hosts.Bytes(), 0600); err != nil {
+			return err
+		}
+	}
 	var b bytes.Buffer
 	b.WriteString("# Managed by tsid. Do not edit.\n")
 	sshclient.KnownHosts(&b, []*store.Hosts{c.hosts}, "")
@@ -215,8 +223,9 @@ func (c *Client) Sync(ctx context.Context, force bool) error {
 	var due []tailnet.Node
 	present := map[string]bool{}
 	for _, p := range st.Peers {
-		present[p.StableID] = !p.Expired && p.HasAnyTag(c.Targets)
-		if !c.isTarget(p) {
+		personal := st.Self.SameOwner(p) && slices.Contains(c.Targets, "autogroup:self")
+		present[p.StableID] = !p.Expired && (personal || p.HasAnyTag(c.Targets))
+		if !present[p.StableID] || !p.Online || len(p.IPs) == 0 {
 			continue
 		}
 		ps := c.peers[p.StableID]
@@ -307,10 +316,6 @@ func (c *Client) Sync(ctx context.Context, force bool) error {
 	return nil
 }
 
-func (c *Client) isTarget(p tailnet.Node) bool {
-	return p.Online && !p.Expired && len(p.IPs) > 0 && p.HasAnyTag(c.Targets)
-}
-
 // maxBackoff is short so that installing tsid on an existing server takes
 // effect within a few minutes without touching the clients.
 const maxBackoff = 5 * time.Minute
@@ -369,9 +374,23 @@ func processAccount() (string, error) {
 }
 
 func (c *Client) doExchange(ctx context.Context, st *tailnet.Status, peer tailnet.Node, ip netip.Addr, keys []sshkeys.Key, rcpt *store.Receipt) (bool, error) {
-	owner, err := processAccount()
-	if err != nil {
-		return false, err
+	var owner string
+	personal := st.Self.SameOwner(peer)
+	if personal {
+		info, ok := c.probe(ctx, peer)
+		if !ok || !info.Personal || !ProtoSupported(info.Protocol) {
+			return false, fmt.Errorf("no compatible personal tsid server at %s", peer.ShortName)
+		}
+		who, err := c.TN.WhoIs(ctx, ip.String(), "")
+		if err != nil || who.Node.StableID != peer.StableID || !st.Self.SameOwner(who.Node) {
+			return false, fmt.Errorf("cannot verify same-owner peer %s", peer.ShortName)
+		}
+	} else {
+		var err error
+		owner, err = processAccount()
+		if err != nil {
+			return false, err
+		}
 	}
 	req := Request{Proto: Proto, NodeID: st.Self.StableID, Account: owner}
 	for _, k := range keys {
@@ -424,6 +443,9 @@ func (c *Client) doExchange(ctx context.Context, st *tailnet.Status, peer tailne
 	who, err := c.TN.WhoIs(ctx, ip.String(), "")
 	if err != nil {
 		return false, fmt.Errorf("whois %s: %w", ip, err)
+	}
+	if personal && !st.Self.SameOwner(who.Node) {
+		return false, fmt.Errorf("peer ownership changed")
 	}
 	if who.Node.StableID != peer.StableID {
 		return false, fmt.Errorf("address %s belongs to %q, expected %q", ip, who.Node.StableID, peer.StableID)

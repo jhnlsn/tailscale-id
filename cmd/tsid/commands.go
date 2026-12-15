@@ -11,8 +11,10 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -21,6 +23,7 @@ import (
 	"github.com/jhnlsn/tailscale-id/internal/agent"
 	"github.com/jhnlsn/tailscale-id/internal/config"
 	"github.com/jhnlsn/tailscale-id/internal/doctor"
+	"github.com/jhnlsn/tailscale-id/internal/identity"
 	"github.com/jhnlsn/tailscale-id/internal/install"
 	"github.com/jhnlsn/tailscale-id/internal/policy"
 	"github.com/jhnlsn/tailscale-id/internal/sshclient"
@@ -210,7 +213,7 @@ func cmdStatus(ctx context.Context, args []string) error {
 		}
 	}
 	if len(hosts.Receipts) == 0 {
-		fmt.Println("\nNo exchanges yet. Clients contact online peers tagged", strings.Join(cfg.Targets, ", "))
+		fmt.Println("\nNo exchanges yet. Clients contact online peers matching", strings.Join(cfg.Targets, ", "))
 		return nil
 	}
 	fmt.Println("\nReceipts (last exchange with each server):")
@@ -391,12 +394,40 @@ func runDoctor(ctx context.Context, cfg *config.Config, asJSON bool, w io.Writer
 	return nil
 }
 
+func cmdRotate(_ context.Context, args []string) error {
+	fs := newFlags("rotate", "")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("rotate takes no arguments")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	cfg, err := config.Load(config.UserConfigPath(home), config.RoleClient, home)
+	if err != nil {
+		return err
+	}
+	if cfg.Role != config.RoleClient || !slices.Equal(cfg.LoginKeys, []string{identity.PublicPath(home)}) {
+		return errors.New("rotation only applies to the managed client identity")
+	}
+	fp, err := identity.Ensure(home, true)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("New tsid identity %s\nThe running agent publishes it on the next sync. Check tsid status before closing existing sessions.\n", fp)
+	return nil
+}
+
 func cmdInstall(ctx context.Context, args []string) error {
 	fs := newFlags("install", "--server|--client [flags]")
 	server := fs.Bool("server", false, "install the server role (needs root)")
+	localUser := fs.String("local-user", "", "server: accept signed keys from your own Tailscale devices for this local account")
 	client := fs.Bool("client", false, "install the client role for the current user")
 	shadow := fs.Bool("shadow", envBool("TSID_SHADOW"), "server: collect grants without wiring sshd")
-	targets := fs.String("targets", os.Getenv("TSID_TARGETS"), "comma-separated tags the client contacts (e.g. tag:server)")
+	targets := fs.String("targets", os.Getenv("TSID_TARGETS"), "comma-separated autogroup:self and/or explicit server tags")
 	capability := fs.String("capability", os.Getenv("TSID_CAPABILITY"), "capability name in the tailnet policy file")
 	dryRun := fs.Bool("dry-run", envBool("TSID_DRY_RUN"), "print every action without doing it")
 	userOnly := fs.Bool("user-only", false, "client: configure ~/.ssh/config instead of the system ssh_config")
@@ -421,7 +452,16 @@ func cmdInstall(ctx context.Context, args []string) error {
 	if role == "" {
 		return errors.New("choose --server or --client")
 	}
-	o := install.Options{Shadow: *shadow, Capability: *capability, UserOnly: *userOnly, Self: install.SelfPath(),
+	if *localUser != "" {
+		if role != config.RoleServer || !policy.ValidUser(*localUser) || *localUser == "tsid" {
+			return errors.New("--local-user requires a server login account")
+		}
+		u, err := user.Lookup(*localUser)
+		if err != nil || u.Uid == "0" {
+			return errors.New("--local-user requires an existing non-root login account")
+		}
+	}
+	o := install.Options{LocalUser: *localUser, Shadow: *shadow, Capability: *capability, UserOnly: *userOnly, Self: install.SelfPath(),
 		TN: tailnet.NewLocal(""), WaitHeartbeat: 15 * time.Second}
 	if *noWait {
 		o.WaitHeartbeat = 0

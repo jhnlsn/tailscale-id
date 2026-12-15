@@ -481,17 +481,7 @@ func TestRequireProof(t *testing.T) {
 	}
 
 	// With the private key, the same key is accepted.
-	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	signer, err := ssh.NewSignerFromKey(priv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	k, err := sshkeys.Parse(string(ssh.MarshalAuthorizedKey(signer.PublicKey())), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.loginKey = k
-	h.cli.Signer = func(sshkeys.Key) (ssh.Signer, func(), error) { return signer, func() {}, nil }
+	useSigner(t, h)
 	h.sync(true)
 	if len(h.srv.Grants().Nodes) != 1 {
 		t.Fatalf("proven key rejected: %+v", h.cli.Hosts().Receipts[serverNode.StableID])
@@ -720,5 +710,75 @@ func TestLegacyGrantsRequireRepublication(t *testing.T) {
 	h.sync(true)
 	if h.srv.Grants().Nodes[testGrantID] == nil {
 		t.Fatal("fresh publication failed")
+	}
+}
+
+func useSigner(t *testing.T, h *harness) {
+	t.Helper()
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := sshkeys.Parse(string(ssh.MarshalAuthorizedKey(signer.PublicKey())), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.loginKey = k
+	h.cli.Signer = func(sshkeys.Key) (ssh.Signer, func(), error) { return signer, func() {}, nil }
+}
+
+func TestPersonalTrust(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*tailnet.Node)
+	}{
+		{"different owner", func(p *tailnet.Node) { p.UserID = 8 }},
+		{"unknown owner", func(p *tailnet.Node) { p.UserID = 0 }},
+		{"shared", func(p *tailnet.Node) { p.Shared = true }},
+		{"tagged", func(p *tailnet.Node) { p.Tags = []string{"tag:server"} }},
+		{"expired", func(p *tailnet.Node) { p.Expired = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			server, client := serverNode, clientNode
+			server.UserID, client.UserID = 7, 7
+			server.Tags = nil
+			h.cliTN.SetSelf(client)
+			h.cliTN.SetPeer(server)
+			h.srvTN.SetSelf(server)
+			h.srvTN.SetPeer(client)
+			h.srvTN.SetCaps(client.StableID)
+			h.cli.Targets = []string{"autogroup:self"}
+			h.srv.LocalUser = "local_receiver"
+			h.sync(true)
+			if len(h.srv.Grants().Nodes) != 0 {
+				t.Fatal("unsigned key authorized")
+			}
+			useSigner(t, h)
+			h.sync(true)
+			entry := h.srv.Grants().Nodes[grantID(client.StableID, h.srv.LocalUser)]
+			if entry == nil || !slices.Equal(entry.Users.Users(), []string{"local_receiver"}) {
+				t.Fatalf("wrong destination: %+v", entry)
+			}
+			tc.change(&client)
+			h.srvTN.SetPeer(client)
+			h.sync(true)
+			if r := h.cli.Hosts().Receipts[server.StableID]; r == nil || r.Error == "" {
+				t.Fatal("accepted changed caller")
+			}
+			if _, err := h.srv.Recheck(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if len(h.srv.Grants().Nodes) != 0 {
+				t.Fatal("grant survived identity change")
+			}
+			tc.change(&server)
+			h.cliTN.SetPeer(server)
+			h.sync(true)
+			if len(h.cli.Hosts().Hosts) != 0 {
+				t.Fatal("client retained host key")
+			}
+		})
 	}
 }

@@ -39,6 +39,7 @@ Usage: install.sh [--server | --client] [options]
   --client              Install the client role for the invoking user.
   --version vX.Y.Z      Install this release (default: the release this script came from).
   --shadow              Server: collect grants without wiring sshd.
+  --local-user NAME     Server: accept your own Tailscale devices for NAME.
   --targets tag:a,tag:b Tags of peers the client contacts.
   --dry-run             Print every action without doing it.
   --uninstall           Run `tsid uninstall` and remove the binary.
@@ -215,6 +216,7 @@ main() {
 	DRY_RUN=0
 	is_true "${TSID_DRY_RUN:-}" && DRY_RUN=1
 	TARGETS="${TSID_TARGETS:-}"
+	LOCAL_USER=""
 	UNINSTALL=0
 	PURGE=0
 	while [ $# -gt 0 ]; do
@@ -228,6 +230,11 @@ main() {
 			;;
 		--version=*) VERSION=${1#--version=} ;;
 		--shadow) SHADOW=1 ;;
+		--local-user)
+			[ $# -ge 2 ] && [ -n "$2" ] || die "--local-user needs a value"
+			LOCAL_USER=$2
+			shift
+			;;
 		--targets)
 			[ $# -ge 2 ] || die "--targets needs a value"
 			TARGETS=$2
@@ -321,6 +328,7 @@ main() {
 
 	set -- "--$ROLE"
 	if [ "$SHADOW" = 1 ]; then set -- "$@" --shadow; fi
+	if [ -n "$LOCAL_USER" ]; then set -- "$@" --local-user "$LOCAL_USER"; fi
 	if [ -n "$TARGETS" ]; then set -- "$@" --targets "$TARGETS"; fi
 	if [ "$DRY_RUN" = 1 ]; then set -- "$@" --dry-run; fi
 

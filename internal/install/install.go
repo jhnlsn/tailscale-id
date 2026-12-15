@@ -10,10 +10,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jhnlsn/tailscale-id/internal/config"
+	"github.com/jhnlsn/tailscale-id/internal/identity"
 	"github.com/jhnlsn/tailscale-id/internal/service"
 	"github.com/jhnlsn/tailscale-id/internal/sshclient"
 	"github.com/jhnlsn/tailscale-id/internal/sshd"
@@ -24,6 +26,7 @@ import (
 
 // Options configure an install.
 type Options struct {
+	LocalUser  string
 	Shadow     bool
 	Targets    []string // nil keeps the configured value
 	Capability string   // empty keeps the configured value
@@ -158,11 +161,23 @@ func Client(ctx context.Context, e *sys.Env, o Options) (started bool, err error
 		return false, err
 	}
 
+	managed := slices.Equal(cfg.LoginKeys, []string{identity.PublicPath(o.Home)})
+	if managed {
+		if e.DryRun {
+			e.Logf("[dry-run] ensure dedicated Ed25519 identity in ~/.ssh/tsid")
+		} else {
+			fp, err := identity.Ensure(e.P(o.Home), false)
+			if err != nil {
+				return false, err
+			}
+			e.Logf("tsid client identity: %s", fp)
+		}
+	}
 	// ssh client configuration.
 	modern := sshclient.SupportsKnownHostsCommand(ctx, e)
 	switch {
-	case o.UserOnly || !modern:
-		if err := sshclient.EnableUser(ctx, e, bin, o.Home, cfg.StateDir); err != nil {
+	case managed || o.UserOnly || !modern:
+		if err := sshclient.EnableUser(ctx, e, bin, o.Home, cfg.StateDir, managed); err != nil {
 			return false, err
 		}
 	case e.IsRoot():
@@ -174,7 +189,7 @@ func Client(ctx context.Context, e *sys.Env, o Options) (started bool, err error
 		_, err := e.Exec(ctx, "sudo", bin, "install", "--ssh-config-only")
 		if err != nil {
 			e.Logf("ssh: could not write the system drop-in with sudo (%v); using ~/.ssh/config instead", err)
-			if err := sshclient.EnableUser(ctx, e, bin, o.Home, cfg.StateDir); err != nil {
+			if err := sshclient.EnableUser(ctx, e, bin, o.Home, cfg.StateDir, managed); err != nil {
 				return false, err
 			}
 		}
@@ -356,6 +371,7 @@ func writeConfig(e *sys.Env, path, role, home string, o Options) error {
 	if errors.Is(err, os.ErrNotExist) {
 		c := config.Default(role, home)
 		c.Shadow = o.Shadow
+		c.LocalUser = o.LocalUser
 		if o.Targets != nil {
 			c.Targets = o.Targets
 		}
@@ -378,6 +394,18 @@ func writeConfig(e *sys.Env, path, role, home string, o Options) error {
 	s := string(cur)
 	if role == config.RoleServer {
 		s = SetTOMLKey(s, "shadow", fmt.Sprint(o.Shadow))
+		if o.LocalUser != "" {
+			s = SetTOMLKey(s, "local_user", fmt.Sprintf("%q", o.LocalUser))
+		}
+	} else {
+		existing, err := config.Load(e.P(path), role, home)
+		if err != nil {
+			return err
+		}
+		if slices.Equal(existing.LoginKeys, []string{filepath.Join(home, ".ssh", "id_ed25519.pub"), filepath.Join(home, ".ssh", "id_ecdsa.pub")}) {
+			s = SetTOMLKey(s, "login_keys", fmt.Sprintf("[%q]", identity.PublicPath(home)))
+			s = SetTOMLKey(s, "prove_keys", "true")
+		}
 	}
 	if o.Targets != nil {
 		var q []string

@@ -2,6 +2,9 @@ package sshclient
 
 import (
 	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -75,5 +78,27 @@ func TestKnownHosts(t *testing.T) {
 	}
 	if strings.Count(b.String(), "\n") != 2 {
 		t.Fatalf("duplicates not removed: %q", b.String())
+	}
+}
+
+func TestIdentitySelection(t *testing.T) {
+	var b bytes.Buffer
+	IdentityHosts(&b, hosts())
+	if strings.Contains(b.String(), "evil") || strings.Contains(b.String(), "*") {
+		t.Fatal(b.String())
+	}
+	config := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(config, b.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"web", "100.64.0.9", "unrelated.invalid"} {
+		out, err := exec.Command("ssh", "-G", "-F", config, host).CombinedOutput()
+		if err != nil {
+			t.Fatal(err, string(out))
+		}
+		managed := strings.Contains(string(out), "/tsid/id_ed25519")
+		if managed != (host != "unrelated.invalid") || (managed && (strings.Contains(string(out), ".ssh/id_ed25519") || !strings.Contains(string(out), "identitiesonly yes"))) {
+			t.Fatalf("unexpected identity selection: %s", out)
+		}
 	}
 }
