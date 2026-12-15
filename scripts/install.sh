@@ -231,7 +231,7 @@ main() {
 		--version=*) VERSION=${1#--version=} ;;
 		--shadow) SHADOW=1 ;;
 		--local-user)
-			[ $# -ge 2 ] && [ -n "$2" ] || die "--local-user needs a value"
+			if [ $# -lt 2 ] || [ -z "$2" ]; then die "--local-user needs a value"; fi
 			LOCAL_USER=$2
 			shift
 			;;
