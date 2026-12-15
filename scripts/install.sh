@@ -1,16 +1,7 @@
 #!/bin/sh
-# tsid installer: https://github.com/jhnlsn/tailscale-id
-#
-#   curl -fsSL https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh | sudo sh
-#
-# This script only does what has to happen before the tsid binary exists:
-# detect the platform, download and verify a release, and install the binary
-# to /usr/local/bin/tsid owned by root. Everything else is `tsid install`,
-# which is Go code with tests. Read it before running it: download it, look,
-# then `sh install.sh --dry-run`.
-#
-# The whole script is wrapped in main(), called on the last line, so a
-# truncated download can't run half a script.
+# tsid-user-install-v1
+# Download and verify a release. The binary installs itself for this login.
+# Call main last so a truncated script cannot perform a partial install.
 
 set -eu
 
@@ -18,10 +9,7 @@ REPO="jhnlsn/tailscale-id"
 # Replaced with the release tag by the release workflow. When unreplaced
 # (running from a checkout), the latest release is used.
 RELEASE_VERSION="__TSID_VERSION__"
-# sshd only runs AuthorizedKeysCommand from a root-owned path, so change
-# this only for testing.
-BIN_DIR="${TSID_BIN_DIR:-/usr/local/bin}"
-BIN="$BIN_DIR/tsid"
+BIN="$HOME/.local/bin/tsid"
 
 say() { printf 'tsid-install: %s\n' "$*"; }
 warn() { printf 'tsid-install: warning: %s\n' "$*" >&2; }
@@ -34,11 +22,10 @@ usage() {
 	cat <<'EOF'
 Usage: install.sh [options]
 
-  Install one peer for the invoking user. Run as yourself or through sudo.
+  Install one peer for the invoking user. Run as your regular login.
   --policy              Require app grants for incoming keys.
   --version vX.Y.Z      Install this release (default: the release this script came from).
-  --shadow              Collect grants without wiring sshd.
-  --local-user NAME     Login account (default: user invoking sudo).
+  --shadow              Collect grants without updating authorized_keys.
   --targets tag:a,tag:b Same-owner devices (autogroup:self) or explicit tags.
   --dry-run             Print every action without doing it.
   --uninstall           Run `tsid uninstall` and remove the binary.
@@ -191,13 +178,8 @@ uninstall() {
 	if [ "$PURGE" = 1 ]; then purge="--purge"; fi
 	dry=""
 	if [ "$DRY_RUN" = 1 ]; then dry="--dry-run"; fi
-	if [ "$(id -u)" = 0 ]; then
-		run "$BIN" uninstall $purge $dry
-		run rm -f "$BIN"
-	else
-		run sudo "$BIN" uninstall $purge $dry
-		run sudo rm -f "$BIN"
-	fi
+	run "$BIN" uninstall $purge $dry
+	run rm -f "$BIN"
 	say "done"
 }
 
@@ -209,7 +191,6 @@ main() {
 	DRY_RUN=0
 	is_true "${TSID_DRY_RUN:-}" && DRY_RUN=1
 	TARGETS="${TSID_TARGETS:-}"
-	LOCAL_USER=""
 	UNINSTALL=0
 	PURGE=0
 	while [ $# -gt 0 ]; do
@@ -222,11 +203,6 @@ main() {
 			;;
 		--version=*) VERSION=${1#--version=} ;;
 		--shadow) SHADOW=1 ;;
-		--local-user)
-			if [ $# -lt 2 ] || [ -z "$2" ]; then die "--local-user needs a value"; fi
-			LOCAL_USER=$2
-			shift
-			;;
 		--targets)
 			[ $# -ge 2 ] || die "--targets needs a value"
 			TARGETS=$2
@@ -245,6 +221,7 @@ main() {
 		shift
 	done
 
+	[ "$(id -u)" != 0 ] || die "run as a non-root login"
 	if [ "$UNINSTALL" = 1 ]; then
 		uninstall
 		return
@@ -253,16 +230,6 @@ main() {
 	detect_platform
 	detect_tools
 
-	SUDO=""
-	if [ "$(id -u)" != 0 ]; then
-		command -v sudo >/dev/null 2>&1 || die "sudo is required to install $BIN"
-		SUDO=sudo
-	elif [ -z "$LOCAL_USER" ]; then
-		LOCAL_USER="${SUDO_USER:-}"
-	fi
-	if [ "$LOCAL_USER" = root ] || [ "$LOCAL_USER" = tsid ] || { [ -z "$SUDO" ] && [ -z "$LOCAL_USER" ]; }; then
-		die "run from a non-root login with sudo or specify --local-user NAME"
-	fi
 	check_tailscale
 
 	if [ -z "$VERSION" ]; then
@@ -279,6 +246,9 @@ main() {
 	"") ;;
 	*) VERSION="v$VERSION" ;;
 	esac
+	case "$VERSION" in
+	v0.1.0 | v0.2.0) die "this release predates user-only installation; use a newer release or build from source" ;;
+	esac
 	NUM=${VERSION#v}
 	if [ -n "${TSID_BASE_URL:-}" ]; then
 		BASE=${TSID_BASE_URL%/}
@@ -292,7 +262,8 @@ main() {
 	if [ "$DRY_RUN" = 1 ]; then
 		printf '[dry-run] download %s/%s and %s/checksums.txt\n' "$BASE" "$TARBALL" "$BASE"
 		printf '[dry-run] verify the SHA-256 checksum (and cosign signature if cosign is installed)\n'
-		printf '[dry-run] %s install -m 0755 -o root -g 0 tsid %s\n' "$SUDO" "$BIN"
+		printf '[dry-run] install tsid to %s\n' "$BIN"
+		printf '[dry-run] configure user SSH blocks in %s/.ssh/config and %s/.ssh/authorized_keys\n' "$HOME" "$HOME"
 	else
 		TMP=$(mktemp -d 2>/dev/null || mktemp -d -t tsid)
 		trap 'rm -rf "$TMP"' EXIT INT TERM
@@ -301,19 +272,16 @@ main() {
 		fetch "$BASE/checksums.txt.sigstore.json" "$TMP/checksums.txt.sigstore.json" 2>/dev/null || true
 		verify "$TMP" "$TARBALL"
 		tar -xzf "$TMP/$TARBALL" -C "$TMP" tsid
-		$SUDO mkdir -p "$BIN_DIR"
-		$SUDO install -m 0755 -o root -g 0 "$TMP/tsid" "$BIN"
-		say "installed $BIN ($("$BIN" version))"
+		BIN="$TMP/tsid"
 	fi
 
 	set --
 	if [ "$POLICY" = 1 ]; then set -- "$@" --policy; fi
 	if [ "$SHADOW" = 1 ]; then set -- "$@" --shadow; fi
-	if [ -n "$LOCAL_USER" ]; then set -- "$@" --local-user "$LOCAL_USER"; fi
 	if [ -n "$TARGETS" ]; then set -- "$@" --targets "$TARGETS"; fi
 	if [ "$DRY_RUN" = 1 ]; then set -- "$@" --dry-run; fi
 
-	run $SUDO "$BIN" install "$@"
+	run "$BIN" install "$@"
 }
 
 main "$@"

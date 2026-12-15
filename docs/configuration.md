@@ -2,16 +2,24 @@
 
 ## Where it lives
 
-| Platform | Config | State |
-|---|---|---|
-| Linux, macOS | `/etc/tsid/config.toml` | `/var/lib/tsid` |
-| FreeBSD | `/usr/local/etc/tsid/config.toml` | `/var/db/tsid` |
+Each login has its own `~/.config/tsid/config.toml`. If set,
+`XDG_CONFIG_HOME` replaces `~/.config`. The default state directory is
+`~/.local/state/tsid` on Linux and FreeBSD (`XDG_STATE_HOME` is respected)
+and `~/Library/Application Support/tsid/state` on macOS.
 
-One system service runs as the login that invoked `sudo tsid install`.
-For unattended installs from a root shell, pass `--local-user NAME`.
-Use `--policy` for explicit grants. Reinstalling preserves policy mode.
-Unknown settings are an error. Restart the service after editing, for
-example with `sudo systemctl restart tsid` or `sudo rc-service tsid restart`.
+The installer derives the login and home from the operating system. The
+agent rejects a different `local_user`. Unknown settings are errors. The
+legacy `role` setting is for reading old configurations only. Omit it for
+a two-way peer. Reinstalling preserves explicit policy mode.
+
+After editing, restart the agent with `systemctl --user restart tsid` on
+Linux or `launchctl kickstart -k gui/$(id -u)/dev.tsid.agent` on macOS.
+Restart `tsid agent` yourself if you run it in the foreground.
+
+For OpenSSH settings see [ssh_config](https://man.openbsd.org/ssh_config)
+for outgoing connections and [sshd_config](https://man.openbsd.org/sshd_config)
+for the system SSH server. The per-user [authorized_keys format](https://man.openbsd.org/sshd#AUTHORIZED_KEYS_FILE_FORMAT)
+controls which keys can authenticate to the account.
 
 ## Settings
 
@@ -27,10 +35,10 @@ example with `sudo systemctl restart tsid` or `sudo rc-service tsid restart`.
 | `grant_ttl` | `24h` | A grant not refreshed in this time is dropped. |
 | `refresh_interval` | `30m` | How often a client re-sends its keys. |
 | `recheck_interval` | `5s` | How often a server re-checks its grants against `tailscaled`. |
-| `heartbeat_max_age` | `10m` | Server state older than this authorizes nothing. |
-| `shadow` | `false` | Collect grants without wiring sshd. |
-| `require_proof` | `false` | Server: accept a login key only with a signature proving the client holds the private key. |
-| `prove_keys` | true | Client: sign each key, using `ssh-agent` or an unencrypted private key beside the `.pub` file. |
+| `heartbeat_max_age` | `10m` | Limit how long managed entries remain valid after the last heartbeat. |
+| `shadow` | `false` | Collect grants and remove any managed incoming keys. |
+| `require_proof` | `false` | Also require proof of key ownership in policy mode. |
+| `prove_keys` | true | Sign each key, using `ssh-agent` or an unencrypted private key beside the `.pub` file. |
 | `listen` | every tailnet IP | Restricts binding to this node’s active Tailscale IPs. An optional port must match `port`. Wildcards, hostnames, LAN addresses and other nodes’ IPs disable the listener. Userspace networking permits only `127.0.0.1` for local forwarding. |
 | `socks5` | | SOCKS5 proxy used to reach peers (userspace `tailscaled`). |
 | `extra_source_addrs` | | Extra addresses in each key's `from=` list. |

@@ -1,5 +1,5 @@
 // Package sshclient renders known_hosts output for ssh's KnownHostsCommand
-// and manages the ssh client configuration drop-in.
+// and manages the user SSH configuration block.
 package sshclient
 
 import (

@@ -59,9 +59,9 @@ jobs:
           version: v2.16.0
           args: --build-tags=e2e
       - name: shellcheck
-        run: shellcheck scripts/*.sh test/installer/*.sh packaging/*.sh
+        run: shellcheck scripts/*.sh test/installer/*.sh
       - name: shfmt
-        run: go run mvdan.cc/sh/v3/cmd/shfmt@v3.15.0 -d scripts test/installer packaging
+        run: go run mvdan.cc/sh/v3/cmd/shfmt@v3.15.0 -d scripts test/installer
       - name: actionlint
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - name: govulncheck

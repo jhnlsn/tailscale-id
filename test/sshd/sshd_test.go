@@ -1,13 +1,5 @@
-// Package sshd_test runs real OpenSSH against tsid's output: an unprivileged
-// sshd on loopback accepts keys rendered by `tsid authorized-keys`, and ssh
-// verifies the host through `tsid known-hosts` with strict checking on, so
-// no trust-on-first-use prompt is possible.
-//
-// sshd refuses AuthorizedKeysCommand unless the binary is root-owned, which
-// an unprivileged test can't arrange, so the rendered lines are written to
-// AuthorizedKeysFile instead. The lines are byte-for-byte what the command
-// prints. The installer test matrix exercises the AuthorizedKeysCommand path
-// as root.
+// Package sshd_test verifies managed key expiry and the grant preview
+// against real, unprivileged OpenSSH with strict host key checking.
 package sshd_test
 
 import (
@@ -69,6 +61,9 @@ func setup(t *testing.T) *env {
 	if err := os.WriteFile(filepath.Join(e.dir, "config.toml"), []byte(fmt.Sprintf("local_user = %q\n", u.Username)), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Mkdir(filepath.Join(e.dir, ".ssh"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	e.tsid = filepath.Join(e.dir, "tsid")
 	if out, err := exec.Command("go", "build", "-o", e.tsid, "../../cmd/tsid").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
@@ -115,7 +110,7 @@ func (e *env) writeHosts(heartbeat time.Time, key sshkeys.Key) {
 	}
 }
 
-// renderAuthorizedKeys runs `tsid authorized-keys` exactly as sshd would and
+// renderAuthorizedKeys runs the grant preview and
 // stores its output where the test sshd reads it.
 func (e *env) renderAuthorizedKeys() string {
 	cmd := exec.Command(e.tsid, "authorized-keys", "--config", filepath.Join(e.dir, "config.toml"), "--state-dir", e.dir, e.user)
@@ -124,7 +119,7 @@ func (e *env) renderAuthorizedKeys() string {
 	if err := cmd.Run(); err != nil {
 		e.t.Fatalf("authorized-keys: %v %s", err, stderr.String())
 	}
-	if err := os.WriteFile(filepath.Join(e.dir, "authorized_keys"), stdout.Bytes(), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(e.dir, ".ssh", "authorized_keys"), stdout.Bytes(), 0o600); err != nil {
 		e.t.Fatal(err)
 	}
 	return stdout.String()
@@ -142,7 +137,7 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 PubkeyAuthentication yes
 LogLevel VERBOSE
-`, e.port, filepath.Join(e.dir, "host_key"), filepath.Join(e.dir, "sshd.pid"), filepath.Join(e.dir, "authorized_keys"))
+`, e.port, filepath.Join(e.dir, "host_key"), filepath.Join(e.dir, "sshd.pid"), filepath.Join(e.dir, ".ssh", "authorized_keys"))
 	if runtime.GOOS != "openbsd" {
 		cfg += "UsePAM no\n"
 	}
@@ -260,22 +255,29 @@ func TestRealOpenSSH(t *testing.T) {
 	})
 }
 
-// sshd must accept tsid's drop-in directives.
-func TestSshdAcceptsDropIn(t *testing.T) {
+func TestManagedKeyExpires(t *testing.T) {
 	e := setup(t)
-	sshdBin := lookOrSkip(t, "sshd")
-	cfg := fmt.Sprintf("Port %d\nHostKey %s\nPidFile %s\n", e.port, filepath.Join(e.dir, "host_key"), filepath.Join(e.dir, "pid"))
-	// On Linux CI the tsid user doesn't exist; sshd -t doesn't require it,
-	// but use a user that exists everywhere to keep the test honest.
-	directives := strings.ReplaceAll(sshd.Directives("/usr/local/bin/tsid", runtime.GOOS), "User tsid", "User nobody")
-	p := filepath.Join(e.dir, "cfg")
-	os.WriteFile(p, []byte(directives+cfg), 0o600)
-	out, err := exec.Command(sshdBin, "-T", "-f", p).CombinedOutput()
-	if err != nil {
-		t.Fatalf("sshd -T: %v\n%s", err, out)
+	if e.user == "root" {
+		t.Skip("requires a regular login")
 	}
-	if v := sshd.Effective(string(out), "authorizedkeyscommand"); !sshd.IsOurs(v, "/usr/local/bin/tsid") {
-		t.Fatalf("effective AuthorizedKeysCommand %q", v)
+	now := time.Now()
+	e.writeGrants(now, []netip.Addr{netip.MustParseAddr("100.64.0.1")}, nil)
+	e.writeHosts(now, e.hostPub)
+	g, err := store.LoadGrants(filepath.Join(e.dir, store.GrantsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const age = 5 * time.Second
+	if err := sshd.Sync(e.dir, e.user, g, age, "127.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	e.startSshd()
+	if out, err := e.ssh(); err != nil || !strings.Contains(out, "tsid-ok") {
+		t.Fatalf("login: %s %v", out, err)
+	}
+	time.Sleep(time.Until(now.Add(age + time.Second)))
+	if out, err := e.ssh(); err == nil || !strings.Contains(out, "Permission denied") {
+		t.Fatalf("after expiry: %s %v", out, err)
 	}
 }
 

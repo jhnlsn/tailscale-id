@@ -30,7 +30,6 @@ const (
 
 // Well-known system paths.
 const (
-	BinaryPath  = "/usr/local/bin/tsid"
 	DefaultPort = 7843
 )
 
@@ -65,6 +64,7 @@ func (d Duration) MarshalText() ([]byte, error) { return []byte(d.String()), nil
 
 // Config is the agent configuration.
 type Config struct {
+	Home       string `toml:"-"` // Supplied by the caller, never by the peer or TOML file.
 	LocalUser  string `toml:"local_user"`
 	Role       string `toml:"role,omitempty"`
 	PolicyOnly bool   `toml:"policy_only,omitempty"`
@@ -125,6 +125,7 @@ type HooksConfig struct {
 func Default(role, home string) *Config {
 	c := &Config{
 		Role:            role,
+		Home:            home,
 		Capability:      policy.DefaultCapability,
 		Port:            DefaultPort,
 		Targets:         []string{"autogroup:self"},
@@ -142,10 +143,7 @@ func Default(role, home string) *Config {
 		c.StateDir = SystemStateDir
 		c.Targets = []string{}
 	default:
-		c.StateDir = SystemStateDir
-		if role == RoleClient {
-			c.StateDir = UserStateDir(home)
-		}
+		c.StateDir = UserStateDir(home)
 		if home != "" {
 			c.LoginKeys = []string{identity.PublicPath(home)}
 			c.ProveKeys = true
@@ -153,6 +151,8 @@ func Default(role, home string) *Config {
 	}
 	return c
 }
+
+func UserBinary(home string) string { return filepath.Join(home, ".local", "bin", "tsid") }
 
 // UserConfigPath is the client config location for a user.
 func UserConfigPath(home string) string {

@@ -5,25 +5,21 @@ import (
 	"testing"
 )
 
-func TestInstallLogin(t *testing.T) {
-	for _, name := range []string{"", "root", "tsid", "-bad"} {
-		t.Setenv("SUDO_USER", name)
-		if _, err := installLogin(""); err == nil {
-			t.Errorf("accepted %q", name)
-		}
-	}
+func TestLoginAccount(t *testing.T) {
+	t.Setenv("SUDO_USER", "other")
+	t.Setenv("HOME", t.TempDir())
 	u, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
 	}
+	got, err := loginAccount()
 	if u.Uid == "0" {
+		if err == nil {
+			t.Fatal("accepted root")
+		}
 		return
 	}
-	t.Setenv("SUDO_USER", u.Username)
-	if got, err := installLogin(""); err != nil || got.Uid != u.Uid {
-		t.Fatalf("invoking login: %+v %v", got, err)
-	}
-	if _, err := installLogin("root"); err == nil {
-		t.Fatal("explicit root override")
+	if err != nil || got.Uid != u.Uid || got.HomeDir != u.HomeDir {
+		t.Fatalf("%+v %v", got, err)
 	}
 }

@@ -53,10 +53,9 @@ Recommended repository settings:
   every `recheck_interval`.
 - Userspace `tailscaled` forwards inbound connections to loopback. `WhoIs`
   still identifies the source, but sshd sees `127.0.0.1`.
-- On SELinux systems sshd cannot read `var_lib_t`, so the state directory is
-  relabelled.
-- Some container and image-build environments have `systemctl` without a
-  running systemd; install enables the unit and does not fail.
+- When there is no active user service manager, the installer prints the
+  foreground command. The disposable Linux test harness sets up accounts
+  and sshd as root and runs the installer as a regular login.
 
 Not yet tested: macOS as an installed server, the Mac App Store variant of
 Tailscale, Tailscale's hosted control plane, and FreeBSD on real hardware.

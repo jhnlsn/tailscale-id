@@ -152,7 +152,7 @@ func (c *Client) persistLocked() error {
 	c.ensure()
 	c.hosts.Schema = store.SchemaVersion
 	c.hosts.Heartbeat = c.now().UTC()
-	if err := store.WriteJSON(c.HostsPath(), c.hosts, 0o644); err != nil {
+	if err := store.WriteJSON(c.HostsPath(), c.hosts, 0o600); err != nil {
 		return err
 	}
 	if c.IdentityHosts != "" {
@@ -165,7 +165,7 @@ func (c *Client) persistLocked() error {
 	var b bytes.Buffer
 	b.WriteString("# Managed by tsid. Do not edit.\n")
 	sshclient.KnownHosts(&b, []*store.Hosts{c.hosts}, "")
-	return store.WriteFileAtomic(c.StateDir+"/"+store.KnownHostsFile, b.Bytes(), 0o644)
+	return store.WriteFileAtomic(c.StateDir+"/"+store.KnownHostsFile, b.Bytes(), 0o600)
 }
 
 // Heartbeat rewrites the client state with a fresh heartbeat.

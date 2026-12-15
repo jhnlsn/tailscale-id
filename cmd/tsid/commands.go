@@ -46,18 +46,18 @@ func cmdAgent(ctx context.Context, args []string) error {
 		return err
 	}
 	if _, err := os.Stat(path); err != nil {
-		return fmt.Errorf("peer configuration missing: %w; run sudo tsid install", err)
+		return fmt.Errorf("peer configuration missing: %w; run tsid install", err)
 	}
 	if cfg.Role == config.Peer {
-		u, err := user.Current()
-		if err != nil || os.Geteuid() == 0 || u.Username != cfg.LocalUser {
+		u, err := loginAccount()
+		if err != nil || u.Username != cfg.LocalUser {
 			return fmt.Errorf("run the agent as %s", cfg.LocalUser)
 		}
-		// Service managers need not set HOME (notably rc.d and launchd).
-		if path == config.SystemConfigPath {
-			if err := os.Setenv("HOME", u.HomeDir); err != nil {
-				return err
-			}
+		// The destination comes from the OS account, never the config,
+		// a remote request, SUDO_USER or HOME.
+		cfg.Home = u.HomeDir
+		if err := os.Setenv("HOME", u.HomeDir); err != nil {
+			return err
 		}
 	}
 	level := slog.LevelInfo
@@ -71,7 +71,7 @@ func cmdAgent(ctx context.Context, args []string) error {
 
 func cmdAuthorizedKeys(ctx context.Context, args []string) error {
 	fs := newFlags("authorized-keys", "[--config path] <user>")
-	cfgPath := fs.String("config", config.SystemConfigPath, "config file")
+	cfgPath := fs.String("config", "", "config file")
 	stateDir := fs.String("state-dir", "", "override the state directory")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -82,17 +82,9 @@ func cmdAuthorizedKeys(ctx context.Context, args []string) error {
 	}
 	user := fs.Arg(0)
 	if !policy.ValidUser(user) {
-		return nil // sshd passes whatever was typed; unknown names get nothing
+		return nil // unknown names get nothing
 	}
-	if err := dropRoot(); err != nil {
-		fmt.Fprintf(os.Stderr, "tsid: %v; authorizing no keys\n", err)
-		return nil
-	}
-	// This check must be independent of the user-writable grant cache.
-	if _, err := os.Stat(*cfgPath); err != nil {
-		return nil
-	}
-	cfg, err := config.Load(*cfgPath, config.Peer, "")
+	cfg, _, err := resolveConfig(*cfgPath)
 	if err != nil || cfg.Role == config.RoleClient || (cfg.LocalUser != "" && cfg.LocalUser != user) {
 		return nil
 	}
@@ -142,6 +134,9 @@ func cmdKnownHosts(ctx context.Context, args []string) error {
 	stateDirs, maxAge := clientStateDirs(*cfgPath)
 	if len(dirs) > 0 {
 		stateDirs = dirs
+		if maxAge == 0 {
+			maxAge = 24 * time.Hour
+		}
 	}
 	var sources []*store.Hosts
 	for _, d := range stateDirs {
@@ -407,7 +402,7 @@ func cmdDoctor(ctx context.Context, args []string) error {
 }
 
 func runDoctor(ctx context.Context, cfg *config.Config, asJSON bool, w io.Writer) error {
-	checks := doctor.Run(ctx, doctor.Options{Cfg: cfg, TN: tailnet.NewLocal(cfg.Socket), Env: sys.Real(false, nil), Binary: config.BinaryPath})
+	checks := doctor.Run(ctx, doctor.Options{Cfg: cfg, TN: tailnet.NewLocal(cfg.Socket), Env: sys.Real(false, nil)})
 	if asJSON {
 		return json.NewEncoder(w).Encode(checks)
 	}
@@ -434,10 +429,11 @@ func cmdRotate(_ context.Context, args []string) error {
 		return err
 	}
 	if cfg.Role == config.Peer {
-		u, err := user.Current()
+		u, err := loginAccount()
 		if err != nil || u.Username != cfg.LocalUser {
 			return fmt.Errorf("run rotate as %s", cfg.LocalUser)
 		}
+		home = u.HomeDir
 	}
 	if cfg.Role == config.RoleServer || !slices.Equal(cfg.LoginKeys, []string{identity.PublicPath(home)}) {
 		return errors.New("rotation only applies to the managed identity")
@@ -450,34 +446,21 @@ func cmdRotate(_ context.Context, args []string) error {
 	return nil
 }
 
-func cmdUserFiles(ctx context.Context, args []string) error {
-	if os.Geteuid() == 0 || len(args) != 1 || !slices.Contains([]string{"setup", "remove", "purge"}, args[0]) {
-		return errors.New("expected unprivileged user-file helper")
-	}
+func loginAccount() (*user.User, error) {
 	u, err := user.Current()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return install.HomeFiles(ctx, sys.Real(false, os.Stdout), u.HomeDir, args[0])
-}
-
-func installLogin(name string) (*user.User, error) {
-	if name == "" {
-		name = os.Getenv("SUDO_USER")
+	if os.Getuid() != os.Geteuid() || os.Geteuid() == 0 || !policy.ValidUser(u.Username) || u.Username == "tsid" || u.Username == "root" || !filepath.IsAbs(u.HomeDir) {
+		return nil, errors.New("run as your regular non-root login")
 	}
-	if policy.ValidUser(name) && name != "tsid" && name != "root" {
-		if u, err := user.Lookup(name); err == nil && u.Uid != "0" && u.Username == name {
-			return u, nil
-		}
-	}
-	return nil, errors.New("run sudo tsid install from your login account or specify --local-user with an existing non-root login")
+	return u, nil
 }
 
 func cmdInstall(ctx context.Context, args []string) error {
 	fs := newFlags("install", "[flags]")
-	localUser := fs.String("local-user", "", "login for this peer (defaults to the user invoking sudo)")
 	policyOnly := fs.Bool("policy", false, "require explicit Tailscale app grants for incoming keys")
-	shadow := fs.Bool("shadow", envBool("TSID_SHADOW"), "collect grants without wiring sshd")
+	shadow := fs.Bool("shadow", envBool("TSID_SHADOW"), "collect grants without adding authorized_keys entries")
 	targets := fs.String("targets", os.Getenv("TSID_TARGETS"), "comma-separated autogroup:self and/or explicit server tags")
 	capability := fs.String("capability", os.Getenv("TSID_CAPABILITY"), "capability name in the tailnet policy file")
 	dryRun := fs.Bool("dry-run", envBool("TSID_DRY_RUN"), "print every action without doing it")
@@ -489,10 +472,7 @@ func cmdInstall(ctx context.Context, args []string) error {
 		return errors.New("install takes only flags")
 	}
 	e := sys.Real(*dryRun, os.Stdout)
-	if !e.IsRoot() {
-		return errors.New("run sudo tsid install from your login account")
-	}
-	u, err := installLogin(*localUser)
+	u, err := loginAccount()
 	if err != nil {
 		return err
 	}
@@ -517,7 +497,7 @@ func cmdInstall(ctx context.Context, args []string) error {
 		return nil
 	}
 	fmt.Println()
-	cfg, err := config.Load(config.SystemConfigPath, config.Peer, u.HomeDir)
+	cfg, err := config.Load(config.UserConfigPath(u.HomeDir), config.Peer, u.HomeDir)
 	if err != nil {
 		return err
 	}
@@ -546,32 +526,24 @@ func cmdUninstall(ctx context.Context, args []string) error {
 		return err
 	}
 	e := sys.Real(*dryRun, os.Stdout)
-	o := install.UninstallOptions{Purge: *purge}
-	if e.IsRoot() {
-		login := os.Getenv("SUDO_USER")
-		if cfg, err := config.Load(config.SystemConfigPath, config.Peer, ""); err == nil && cfg.LocalUser != "" {
-			login = cfg.LocalUser
-		}
-		if u, err := installLogin(login); err == nil {
-			o.LocalUser, o.Home = u.Username, u.HomeDir
-		}
-	} else {
-		if cfg, _, err := resolveConfig(""); err == nil && cfg.Role == config.Peer {
-			return errors.New("run sudo tsid uninstall")
-		}
-		o.Home, _ = os.UserHomeDir()
+	u, err := loginAccount()
+	if err != nil {
+		return err
 	}
+	o := install.UninstallOptions{Purge: *purge, Home: u.HomeDir}
 	if err := install.Uninstall(ctx, e, o); err != nil {
 		return err
 	}
-	fmt.Println("tsid uninstalled. Static authorized_keys files were not touched.")
 	if !*dryRun {
-		fmt.Printf("The binary remains at %s; remove it with `sudo rm %s` if you no longer need it.\n", config.BinaryPath, config.BinaryPath)
+		fmt.Println("tsid uninstalled. Unrelated SSH entries and your dedicated identity are preserved.")
 	}
 	return nil
 }
 
 func cmdUpgrade(ctx context.Context, args []string) error {
+	if _, err := loginAccount(); err != nil {
+		return err
+	}
 	fs := newFlags("upgrade", "[--version vX.Y.Z]")
 	ver := fs.String("version", "", "release to install (default: latest)")
 	cfgPath := fs.String("config", "", "config file")
@@ -609,8 +581,17 @@ func cmdUpgrade(ctx context.Context, args []string) error {
 	}
 	f.Close()
 	argv := []string{f.Name()}
-	if cfg.LocalUser != "" {
-		argv = append(argv, "--local-user", cfg.LocalUser)
+	// Never hand control to a legacy system installer, even when a
+	// version was pinned or the latest release is still the system build.
+	script, err := os.ReadFile(f.Name())
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(string(script), "# tsid-user-install-v1") {
+		return errors.New("release does not support user-only installation")
+	}
+	if cfg.PolicyOnly {
+		argv = append(argv, "--policy")
 	}
 	if cfg.Shadow {
 		argv = append(argv, "--shadow")
@@ -690,7 +671,7 @@ func ago(t, now time.Time) string {
 
 func staleNote(t, now time.Time, max time.Duration) string {
 	if !store.Fresh(t, now, max) {
-		return " (STALE: authorized-keys is failing closed)"
+		return " (STALE: managed keys have expired)"
 	}
 	return ""
 }

@@ -17,6 +17,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/jhnlsn/tailscale-id/internal/store"
 )
 
 // Runner runs a command and returns its combined output.
@@ -54,7 +56,7 @@ func (e *Env) OS() string {
 
 func (e *Env) IsRoot() bool {
 	if e.Root != "" {
-		return true // tests run against a fake root
+		return e.Euid == 0 // tests run against a fake root
 	}
 	if e.Euid != 0 {
 		return false
@@ -98,27 +100,14 @@ func (e *Env) WriteFile(p string, data []byte, mode fs.FileMode) error {
 		return nil
 	}
 	full := e.P(p)
-	// Write through a symlink (a dotfile manager's ~/.ssh/config, say)
-	// rather than replacing the link with a regular file.
+	// Preserve symlinks to user configuration files. SSH files use stricter checks.
 	if r, err := filepath.EvalSymlinks(full); err == nil {
 		full = r
 	}
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		return err
 	}
-	tmp := full + ".tsid-tmp"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp, mode); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	if err := keepOwner(tmp, full); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, full)
+	return store.WriteFileAtomic(full, data, mode)
 }
 
 // MkdirAll creates a directory with mode.
@@ -212,42 +201,8 @@ func (e *Env) Look(name string) (string, error) {
 	return "", exec.ErrNotFound
 }
 
-// Marked-block helpers, used for files tsid shares with the user or the
-// distribution (sshd_config, ~/.ssh/config).
+// Markers delimit managed entries in user SSH files.
 const (
 	BeginMarker = "# BEGIN tsid"
 	EndMarker   = "# END tsid"
 )
-
-// SetBlock returns content with the tsid block replaced by block (inserted at
-// the top if absent). An empty block removes it.
-func SetBlock(content, block string) string {
-	stripped, _ := RemoveBlock(content)
-	if block == "" {
-		return stripped
-	}
-	b := BeginMarker + "\n" + strings.TrimRight(block, "\n") + "\n" + EndMarker + "\n"
-	return b + stripped
-}
-
-// RemoveBlock strips the tsid block, reporting whether one was found.
-func RemoveBlock(content string) (string, bool) {
-	lines := strings.SplitAfter(content, "\n")
-	var out []string
-	in, found := false, false
-	for _, l := range lines {
-		t := strings.TrimSpace(l)
-		switch {
-		case t == BeginMarker:
-			in, found = true, true
-			continue
-		case t == EndMarker && in:
-			in = false
-			continue
-		}
-		if !in {
-			out = append(out, l)
-		}
-	}
-	return strings.Join(out, ""), found
-}

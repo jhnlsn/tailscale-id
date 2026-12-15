@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -24,6 +23,7 @@ import (
 	"github.com/jhnlsn/tailscale-id/internal/identity"
 	"github.com/jhnlsn/tailscale-id/internal/metrics"
 	"github.com/jhnlsn/tailscale-id/internal/proof"
+	"github.com/jhnlsn/tailscale-id/internal/sshd"
 	"github.com/jhnlsn/tailscale-id/internal/sshkeys"
 	"github.com/jhnlsn/tailscale-id/internal/store"
 	"github.com/jhnlsn/tailscale-id/internal/tailnet"
@@ -66,13 +66,12 @@ func New(cfg *config.Config, tn tailnet.Client, log *slog.Logger) *Agent {
 			Shadow:    cfg.Shadow, Audit: audit, Log: log,
 			RequireProof: cfg.RequireProof,
 			HostKeys:     a.hostKeys,
-			StateMode:    stateMode(),
 			OnChange:     a.Hooks.Dispatch,
 		}
 		if cfg.Role == config.Peer {
-			// The sshd helper runs under a separate account. Only it and
-			// the login can traverse the state directory on Linux/FreeBSD.
-			a.Server.StateMode = 0644
+			a.Server.Publish = func(g *store.Grants) error {
+				return sshd.Sync(cfg.Home, cfg.LocalUser, g, cfg.HeartbeatMaxAge.Duration, cfg.ExtraSourceAddrs...)
+			}
 			if cfg.PolicyOnly {
 				a.Server.LocalUser = ""
 				a.Server.PolicyAccount = cfg.LocalUser
@@ -84,7 +83,10 @@ func New(cfg *config.Config, tn tailnet.Client, log *slog.Logger) *Agent {
 		Refresh: cfg.RefreshInterval.Duration, Audit: audit, Log: log,
 		LoginKeys: a.loginKeys,
 	}
-	home, _ := os.UserHomeDir()
+	home := cfg.Home
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
 	managed := cfg.Role != config.RoleServer && home != "" && slices.Equal(cfg.LoginKeys, []string{identity.PublicPath(home)})
 	if managed {
 		a.Client.IdentityHosts = filepath.Join(filepath.Dir(cfg.LoginKeys[0]), "hosts.conf")
@@ -120,7 +122,15 @@ func (a *Agent) loginKeys() []sshkeys.Key {
 
 // Run runs until ctx is cancelled.
 func (a *Agent) Run(ctx context.Context) error {
-	if err := os.MkdirAll(a.Cfg.StateDir, 0o755); err != nil {
+	if a.Cfg.Role == config.Peer {
+		lock, err := sshd.LockAgent(a.Cfg.Home)
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+		defer a.Server.StopPublishing()
+	}
+	if err := os.MkdirAll(a.Cfg.StateDir, 0o700); err != nil {
 		return fmt.Errorf("state directory: %w", err)
 	}
 	if a.Server != nil {
@@ -135,9 +145,9 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 	}
 	if a.Client.IdentityHosts != "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return err
+		home := a.Cfg.Home
+		if home == "" {
+			home, _ = os.UserHomeDir()
 		}
 		if _, err := identity.Ensure(home, false); err != nil {
 			return err
@@ -161,7 +171,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	if tick == 0 {
 		tick = 10 * time.Second
 	}
-	heartbeat := time.NewTicker(HeartbeatInterval)
+	heartbeat := time.NewTicker(min(HeartbeatInterval, a.Cfg.HeartbeatMaxAge.Duration/3))
 	defer heartbeat.Stop()
 	recheck := time.NewTicker(a.Cfg.RecheckInterval.Duration)
 	defer recheck.Stop()
@@ -369,13 +379,6 @@ func (a *Agent) closeListeners() {
 	for _, c := range a.metricsLn {
 		c()
 	}
-}
-
-func stateMode() os.FileMode {
-	if runtime.GOOS == "darwin" {
-		return 0o644
-	}
-	return 0o640
 }
 
 // socksDialer reaches peers through tailscaled's SOCKS5 server, for

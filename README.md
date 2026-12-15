@@ -12,18 +12,31 @@ Use untagged, single-user devices owned by the same Tailscale account.
 Shared devices are excluded. Allow TCP 7843 between peers and the OpenSSH
 port (usually 22) in each direction you want to log in. No app grant is needed.
 
-On **each machine**, sign in as the non-root account you want to use and run
-the same command. Keep your current SSH session open while testing.
+On **each machine**, sign in as the account you want to use. Keep an
+existing session open while testing. From this checkout, run
 
 ```sh
-curl -fsSL https://github.com/jhnlsn/tailscale-id/releases/download/v0.2.0/install.sh | sudo sh
+go build -o tsid ./cmd/tsid
+./tsid install
+export PATH="$HOME/.local/bin:$PATH"
 tsid status
 ```
 
-The installer uses the account that invoked sudo. It configures OpenSSH if
-available and never enables remote login. If OpenSSH or its host keys are
-missing, outgoing connections still work. After setting up OpenSSH, run
-`sudo tsid install` again to configure incoming logins.
+The installer runs without sudo. It copies the program to `~/.local/bin/tsid`
+and starts a macOS LaunchAgent or systemd user service when available.
+If there is no active user service manager, run `tsid agent` in your session.
+On a host where user services stop at logout, keep an independent way to
+log in. Managed keys expire after the agent stops refreshing them.
+
+- **Incoming connections** use a marked section of `~/.ssh/authorized_keys`
+  for the account running the agent. Each entry restricts the source address
+  and expires automatically. Entries outside that section stay intact.
+- **Outgoing connections** use a marked section of `~/.ssh/config` to select
+  the dedicated identity and check the peer's host keys.
+
+Incoming SSH requires an existing OpenSSH server that reads this account's
+`authorized_keys` and supports `expiry-time`. tsid leaves the system SSH
+configuration alone and never enables remote login.
 
 Usernames can differ. After the exchange succeeds, connect using the
 destination's account and Tailscale name. For example, from John’s Mac
@@ -36,9 +49,8 @@ ssh jhnlsn@web
 ssh john@mac
 ```
 
-With a package or extracted binary, run `sudo tsid install`. To preview
-the [installer](https://github.com/jhnlsn/tailscale-id/releases/download/v0.2.0/install.sh),
-run `sh install.sh --dry-run`. Linux, macOS and FreeBSD builds are available.
+Use `./tsid install --dry-run` to preview setup. Use builds that support
+user installation. The v0.2.0 release still installs a system service.
 See [upgrading](docs/operations.md#upgrading) for existing installations.
 
 **Trust boundary.** Everyone able to run software on one of your personal
@@ -96,10 +108,7 @@ See [configuration](docs/configuration.md#capability) and the
 | `tsid doctor` | Check the installation |
 | `tsid rotate` | Replace the dedicated client key pair |
 | `tsid upgrade` | Upgrade to the latest release |
-| `sudo tsid uninstall` | Remove services and configuration; static keys are untouched |
-
-On Fedora, RHEL and derivatives, `sudo` does not search `/usr/local/bin`; use
-`sudo /usr/local/bin/tsid`.
+| `tsid uninstall` | Remove the user service, managed SSH sections and default state. Add `--purge` to remove the config. |
 
 ## Verifying a download
 

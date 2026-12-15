@@ -6,15 +6,12 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/jhnlsn/tailscale-id/internal/config"
 	"github.com/jhnlsn/tailscale-id/internal/sshclient"
-	"github.com/jhnlsn/tailscale-id/internal/sshd"
 	"github.com/jhnlsn/tailscale-id/internal/sshkeys"
 	"github.com/jhnlsn/tailscale-id/internal/store"
 	"github.com/jhnlsn/tailscale-id/internal/sys"
@@ -43,8 +40,7 @@ type Options struct {
 	Cfg     *config.Config
 	TN      tailnet.Client
 	Env     *sys.Env
-	Binary  string // path sshd will run
-	SkipNet bool   // skip the port probe
+	SkipNet bool // skip the port probe
 }
 
 // Run performs every applicable check.
@@ -84,28 +80,15 @@ func Run(ctx context.Context, o Options) []Check {
 
 	// Server side.
 	if server {
-		_, missing := sshd.Binary(o.Env)
 		hostKeys, keyErrs := sshkeys.ReadFiles(cfg.HostKeys)
-		outgoingOnly := missing != nil || !o.Env.Exists(sshd.MainConfig) || len(hostKeys) == 0
-		if outgoingOnly {
-			add("sshd", Warn, "incoming SSH unavailable; re-run sudo tsid install after configuring OpenSSH")
-		} else if cfg.Shadow {
-			add("sshd", Info, "shadow mode: sshd is not wired to tsid")
-		} else if dump, err := sshd.Dump(ctx, o.Env); err != nil {
-			add("sshd", Warn, "cannot read effective sshd config (needs root): %v", firstLine(err.Error()))
+		if cfg.Shadow {
+			add("authorized-keys", Info, "shadow mode: managed keys are disabled")
 		} else {
-			v := sshd.Effective(dump, "authorizedkeyscommand")
-			if sshd.IsOurs(v, o.Binary) {
-				add("sshd", OK, "AuthorizedKeysCommand is active")
+			path := filepath.Join(cfg.Home, ".ssh", "authorized_keys")
+			if _, err := o.Env.ReadFile(path); err != nil {
+				add("authorized-keys", Info, "no readable %s yet; confirm OpenSSH uses this path", path)
 			} else {
-				add("sshd", Fail, "AuthorizedKeysCommand is %q, not tsid; re-run `sudo tsid install`", v)
-			}
-		}
-		if !outgoingOnly && o.Env.OS() != "windows" {
-			if err := rootOwnedPath(o.Binary); err != nil {
-				add("binary", Fail, "%v (sshd refuses AuthorizedKeysCommand otherwise)", err)
-			} else {
-				add("binary", OK, "%s and its directories are owned by root and not writable by others", o.Binary)
+				add("authorized-keys", Info, "check incoming keys in %s", path)
 			}
 		}
 		g, err := store.LoadGrants(filepath.Join(cfg.StateDir, store.GrantsFile))
@@ -113,20 +96,9 @@ func Run(ctx context.Context, o Options) []Check {
 		case err != nil:
 			add("heartbeat", Fail, "grant state unreadable: %v", err)
 		case !store.Fresh(g.Heartbeat, time.Now(), cfg.HeartbeatMaxAge.Duration):
-			add("heartbeat", Fail, "grant state is stale (heartbeat %s); is the agent running? authorized-keys fails closed", ago(g.Heartbeat))
+			add("heartbeat", Fail, "grant state is stale (heartbeat %s); is the agent running? managed keys expire without refresh", ago(g.Heartbeat))
 		default:
 			add("heartbeat", OK, "grant heartbeat %s, %d account grant(s)", ago(g.Heartbeat), len(g.Nodes))
-		}
-		if sshd.SELinuxEnabled(o.Env) {
-			out, err := o.Env.Query(ctx, "stat", "-c", "%C", filepath.Join(cfg.StateDir, store.GrantsFile))
-			switch {
-			case err != nil:
-				add("selinux", Warn, "cannot read the state file's label: %v", firstLine(err.Error()))
-			case !sshd.SELinuxLabelOK(string(out)):
-				add("selinux", Fail, "%s is labelled %s, which sshd cannot read; re-run `sudo tsid install`", cfg.StateDir, strings.TrimSpace(string(out)))
-			default:
-				add("selinux", OK, "sshd can read the state files")
-			}
 		}
 		if keys, errs := hostKeys, keyErrs; len(keys) == 0 {
 			add("host-keys", Warn, "no readable host keys in %v %v", cfg.HostKeys, errs)
@@ -211,31 +183,6 @@ func Print(w io.Writer, checks []Check) bool {
 	return failed
 }
 
-// rootOwnedPath checks what sshd checks for AuthorizedKeysCommand: the file
-// and every directory above it are owned by root and not group- or
-// world-writable.
-func rootOwnedPath(p string) error {
-	p, err := filepath.Abs(p)
-	if err != nil {
-		return err
-	}
-	for cur := p; ; cur = filepath.Dir(cur) {
-		fi, err := os.Stat(cur)
-		if err != nil {
-			return err
-		}
-		if s, ok := fi.Sys().(*syscall.Stat_t); ok && s.Uid != 0 {
-			return fmt.Errorf("%s is not owned by root", cur)
-		}
-		if fi.Mode().Perm()&0o022 != 0 && fi.Mode()&os.ModeSticky == 0 {
-			return fmt.Errorf("%s is writable by group or others", cur)
-		}
-		if cur == "/" || cur == filepath.Dir(cur) {
-			return nil
-		}
-	}
-}
-
 func joinIPs(n tailnet.Node) string {
 	var s []string
 	for _, ip := range n.IPs {
@@ -249,13 +196,6 @@ func ago(t time.Time) string {
 		return "missing"
 	}
 	return time.Since(t).Round(time.Second).String() + " ago"
-}
-
-func firstLine(s string) string {
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		return s[:i]
-	}
-	return s
 }
 
 func abs(f float64) float64 {

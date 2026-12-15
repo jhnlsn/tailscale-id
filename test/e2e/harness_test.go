@@ -37,10 +37,11 @@ const capName = "github.com/jhnlsn/tailscale-id/cap/ssh"
 type bins struct{ headscale, tailscaled, tailscale, tsid string }
 
 type env struct {
-	t    *testing.T
-	root string // short path: unix sockets are limited to ~100 bytes
-	b    bins
-	user string // local account sshd runs as
+	direct bool // sshd reads the peer's managed file
+	t      *testing.T
+	root   string // short path: unix sockets are limited to ~100 bytes
+	b      bins
+	user   string // local account sshd runs as
 
 	hsURL    string
 	hsConfig string

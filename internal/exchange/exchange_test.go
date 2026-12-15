@@ -156,7 +156,7 @@ func TestHappyPath(t *testing.T) {
 		t.Fatalf("receipt %+v", rc)
 	}
 	// State files exist on disk with the right modes.
-	if fi, err := os.Stat(h.srv.StatePath); err != nil || fi.Mode().Perm() != 0o640 {
+	if fi, err := os.Stat(h.srv.StatePath); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("server state: %v %v", fi, err)
 	}
 	kh, _ := os.ReadFile(filepath.Join(h.cli.StateDir, store.KnownHostsFile))

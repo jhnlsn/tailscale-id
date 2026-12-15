@@ -1,11 +1,11 @@
 #!/bin/sh
-# Full install test on a DISPOSABLE Linux machine, run as root. It changes
-# sshd's configuration, creates users and installs services.
+# Full install test on a DISPOSABLE Linux machine, run as root. The harness
+# creates test users and starts sshd. Only tester runs the installer.
 #
 # It starts headscale and two userspace tailscaled on this machine (one for
 # the "server" side, on the default LocalAPI socket, and one for a "laptop"),
 # then installs tsid with scripts/install.sh and checks that real sshd
-# accepts a login through AuthorizedKeysCommand.
+# accepts a login through the managed authorized_keys file.
 #
 # Usage: TSID_DISPOSABLE=1 system.sh ARTIFACT_DIR
 # ARTIFACT_DIR holds: install.sh, tsid_<ver>_linux_<arch>.tar.gz,
@@ -45,13 +45,9 @@ diagnose() {
 	"${SSHD:-/usr/sbin/sshd}" -T 2>/dev/null | grep -Ei '^(authorizedkeys|loglevel|usepam|pubkey)' >&2
 	ls -l /etc/ssh/sshd_config.d >&2 2>/dev/null
 	grep -rn '^[[:space:]]*AuthorizedKeys' /etc/ssh/sshd_config /etc/ssh/sshd_config.d >&2 2>/dev/null
-	ls -ld / /usr /usr/local /usr/local/bin /usr/local/bin/tsid >&2 2>/dev/null
-	if id tsid >/dev/null 2>&1 && [ -x /usr/local/bin/tsid ]; then
-		echo "---- tsid authorized-keys tester" >&2
-		as_tsid /usr/local/bin/tsid authorized-keys tester >&2
-		echo "---- processes running as tsid" >&2
-		ps -o pid,ppid,etime,args -u tsid >&2 2>/dev/null
-		echo "---- ssh -v" >&2
+	ls -la /home/tester/.ssh >&2
+	if [ -x /home/tester/.local/bin/tsid ]; then
+		as_user tester "/home/tester/.local/bin/tsid doctor" >&2
 		SSH_DEBUG=-v login web true >&2 2>&1
 	fi
 	return 0
@@ -59,13 +55,13 @@ diagnose() {
 fail() {
 	printf 'FAIL: %s\n' "$*" >&2
 	diagnose || true
-	for f in "$W"/*.log /var/log/tsid.log; do
+	for f in "$W"/*.log; do
 		[ -f "$f" ] && {
 			echo "---- $f" >&2
 			tail -n 25 "$f" >&2
 		}
 	done
-	command -v journalctl >/dev/null 2>&1 && journalctl -u tsid -u ssh -u sshd -n 120 --no-pager >&2
+	command -v journalctl >/dev/null 2>&1 && journalctl -u ssh -u sshd -n 120 --no-pager >&2
 	command -v ausearch >/dev/null 2>&1 && ausearch -m avc -ts recent 2>/dev/null | tail -n 20 >&2
 	exit 1
 }
@@ -80,19 +76,9 @@ wait_for() { # seconds description command...
 	done
 }
 have_systemd() { [ -d /run/systemd/system ]; }
-have_openrc() { [ -d /run/openrc ] && command -v rc-service >/dev/null 2>&1; }
-# Run as the service account without opening a login session: su would start a
-# systemd user manager for it that outlives the command and holds the account.
-as_tsid() { # command...
-	if have_systemd; then
-		setpriv --reuid=tsid --regid=tsid --clear-groups "$@"
-	else
-		su -s /bin/sh tsid -c "$*"
-	fi
-}
 as_user() { # user command-string
 	# su can load them again from /etc/environment, so unset them inside.
-	su -s /bin/sh "$1" -c "unset XDG_CONFIG_HOME XDG_STATE_HOME; $2"
+	su -s /bin/sh "$1" -c "unset XDG_CONFIG_HOME XDG_STATE_HOME; export XDG_RUNTIME_DIR=/run/user/$(id -u "$1"); $2"
 }
 
 cleanup() {
@@ -213,92 +199,70 @@ chown tester "$L/config.toml"
 login() {
 	as_user tester "ssh ${SSH_DEBUG:-} -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes \
 		-o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null \
-		-o 'KnownHostsCommand=/usr/local/bin/tsid known-hosts --state-dir $L/state %H' \
+		-o 'KnownHostsCommand=/home/tester/.local/bin/tsid known-hosts --state-dir $L/state %H' \
 		-o 'ProxyCommand=/usr/local/bin/tailscale --socket=$W/laptop.sock nc %h %p' \
 		-o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=20 -i $L/key tester@$1 '$2'"
 }
 
-export TSID_BASE_URL="file://$ART" TSID_VERSION="$VERSION"
-# Newer OpenSSH prints keywords capitalised.
-effective_akc() { "$SSHD" -T 2>/dev/null | awk 'tolower($1) == "authorizedkeyscommand" { sub(/^[^ ]+ /, ""); print }'; }
-# Some distributions ship a command of their own (systemd's userdbctl).
-baseline_akc=$(effective_akc)
-echo "AuthorizedKeysCommand before install: $baseline_akc"
-authorized() { as_tsid /usr/local/bin/tsid authorized-keys tester | grep -q ssh-ed25519; }
-revoked() { ! authorized; }
-
-# userspace tailscaled delivers logins from loopback.
-allow_loopback() {
-	sed -i '/^extra_source_addrs/d' /etc/tsid/config.toml
-	sed -i '1i extra_source_addrs = ["127.0.0.1", "::1"]' /etc/tsid/config.toml
-	restart_agent
+BIN=/home/tester/.local/bin/tsid
+CFG=/home/tester/.config/tsid/config.toml
+SSH=/home/tester/.ssh
+KEYS=$SSH/authorized_keys
+mkdir -p "$W/art"
+cp "$ART"/install.sh "$ART"/tsid_*.tar.gz "$ART"/checksums.txt "$W/art/"
+chmod 644 "$W/art/"*
+if have_systemd; then
+	# Keep a login session available on the disposable runner.
+	loginctl enable-linger tester
+	systemctl start "user@$(id -u tester).service"
+fi
+install_peer() {
+	as_user tester "TSID_BASE_URL=file://$W/art TSID_VERSION=$VERSION sh $W/art/install.sh $*"
 }
-restart_agent() {
-	if have_systemd; then
-		systemctl restart tsid
-	elif have_openrc; then
-		rc-service tsid restart >/dev/null || fail "rc-service tsid restart failed"
-	else
-		if [ -f "$W/agent.pid" ]; then kill "$(cat "$W/agent.pid")" 2>/dev/null || true; fi
+stop_manual() {
+	if ! have_systemd && [ -f "$L/agent.pid" ]; then
+		kill "$(cat "$L/agent.pid")" 2>/dev/null || true
+		rm -f "$L/agent.pid"
 		sleep 1
-		start_bg agent su -s /bin/sh tester -c "exec /usr/local/bin/tsid agent --config /etc/tsid/config.toml"
 	fi
 }
+start_peer() {
+	if have_systemd; then
+		as_user tester "systemctl --user is-active tsid" || fail "missing user service"
+	else
+		start_bg agent su -s /bin/sh tester -c "echo \$\$ >$L/agent.pid; exec $BIN agent"
+	fi
+}
+authorized() { grep -q 'from=.*expiry-time=.*ssh-ed25519' "$KEYS"; }
+revoked() { ! authorized; }
+preview() { as_user tester "$BIN authorized-keys tester" | grep -q ssh-ed25519; }
 
-export SUDO_USER=tester
-step "peer install in shadow mode"
-sh "$ART/install.sh" --policy --shadow || fail "shadow install failed"
-[ "$(effective_akc)" = "$baseline_akc" ] || fail "shadow mode wired sshd"
-allow_loopback
-start_bg client su -s /bin/sh tester -c "exec /usr/local/bin/tsid agent --config $L/config.toml"
-wait_for 60 "grant in shadow mode" authorized
-if login web true 2>/dev/null; then fail "login worked in shadow mode"; fi
-ok "shadow mode collects grants and leaves sshd alone"
+step "install as tester in shadow mode"
+as_user tester "mkdir -p -m 700 $SSH; echo '# unrelated entry' >$KEYS; chmod 600 $KEYS"
+install_peer --policy --shadow || fail "shadow install failed"
+# Userspace network forwarding delivers SSH connections from loopback.
+as_user tester "sed -i '/^extra_source_addrs/d' $CFG; sed -i '1i extra_source_addrs = [\"127.0.0.1\", \"::1\"]' $CFG"
+if have_systemd; then as_user tester "systemctl --user restart tsid"; fi
+start_peer
+start_bg client su -s /bin/sh tester -c "exec $BIN agent --config $L/config.toml"
+wait_for 60 "grant in shadow mode" preview
+if authorized || login web true 2>/dev/null; then fail "shadow authorized a login"; fi
 
-step "peer install"
-sh "$ART/install.sh" || fail "install failed"
-case $(effective_akc) in
-*"/usr/local/bin/tsid authorized-keys %u") ;;
-*) fail "AuthorizedKeysCommand not active: $(effective_akc)" ;;
-esac
-case $baseline_akc in
-*userdbctl*)
-	case $(effective_akc) in
-	*"userdbctl ssh-authorized-keys %u --chain "*) ;;
-	*) fail "userdbctl was not kept: $(effective_akc)" ;;
-	esac
-	;;
-esac
-"$SSHD" -t || fail "sshd -t fails after install"
-[ "$(stat -c '%U %a' /usr/local/bin/tsid)" = "root 755" ] || fail "binary ownership: $(stat -c '%U %a' /usr/local/bin/tsid)"
-have_systemd || have_openrc || restart_agent
-wait_for 60 "grant" authorized
-if have_systemd; then
-	systemctl is-active --quiet tsid || fail "tsid.service is not active"
-elif have_openrc; then
-	rc-service tsid status >/dev/null || fail "the OpenRC service is not started"
-fi
-if have_systemd || have_openrc; then
-	[ "$(ps -o user,args | awk '/[t]sid agent --config .etc/ { print $1 }' | head -n 1)" = tester ] ||
-		[ "$(ps -C tsid -o user=,args= 2>/dev/null | awk '/--config .etc/ { print $1 }' | head -n 1)" = tester ] ||
-		fail "the service does not run as tester"
-fi
-[ ! -e /home/tester/.ssh/authorized_keys ] || fail "test is meaningless: tester has a static authorized_keys"
-wait_for 60 "login through AuthorizedKeysCommand" login web true
+step "activate the peer"
+stop_manual
+install_peer || fail "install failed"
+start_peer
+wait_for 60 "managed key" authorized
+wait_for 60 "login through authorized_keys" login web true
 out=$(login web 'id -un')
-[ "$out" = tester ] || fail "logged in as '$out'"
-if as_tsid /usr/local/bin/tsid authorized-keys deploy | grep -q ssh-ed25519; then fail "tester key leaked to deploy"; fi
-ok "ssh login through AuthorizedKeysCommand, strict host key checking, no static keys"
-wait_for 30 "a passing doctor" /usr/local/bin/tsid doctor
-/usr/local/bin/tsid doctor || fail "doctor reports a failure"
-
-step "only the installing login has a dedicated SSH identity"
-as_user tester "ssh -G web 2>/dev/null" | grep -qi '^knownhostscommand /usr/local/bin/tsid' || fail "missing user SSH configuration"
-if ssh -G web 2>/dev/null | grep -qi '^knownhostscommand /usr/local/bin/tsid'; then fail "modified root SSH configuration"; fi
-[ "$(stat -c '%U %a' /home/tester/.ssh/tsid/id_ed25519)" = "tester 600" ] || fail "incorrect identity ownership"
-[ ! -f /home/tester/.config/systemd/user/tsid.service ] || fail "duplicate agent"
-grep -q '^policy_only = true' /etc/tsid/config.toml || fail "reinstall lost explicit policy"
-ok "one peer, scoped to tester"
+[ "$out" = tester ] || fail "unexpected login $out"
+if as_user tester "$BIN authorized-keys deploy" | grep -q ssh-ed25519; then fail "tester key leaked to deploy"; fi
+wait_for 30 "a passing doctor" as_user tester "$BIN doctor"
+as_user tester "ssh -G web 2>/dev/null" | grep -qi 'knownhostscommand .*tsid known-hosts' || fail "missing user SSH configuration"
+if ssh -G web 2>/dev/null | grep -qi 'tsid known-hosts'; then fail "modified root SSH configuration"; fi
+[ -f "$SSH/tsid/id_ed25519" ] || fail "missing dedicated identity"
+grep -q '^policy_only = true' "$CFG" || fail "reinstall lost explicit policy"
+[ ! -e /etc/ssh/sshd_config.d/10-tsid.conf ] || fail "system sshd was modified"
 
 step "a long-running session survives re-install and uninstall"
 # Run in the background; it must still be alive at the end.
@@ -307,13 +271,13 @@ session=$!
 sleep 3
 kill -0 "$session" 2>/dev/null || fail "long session did not start: $(cat "$W/session.log")"
 
-step "re-run the installer (upgrade in place)"
-sh "$ART/install.sh" || fail "re-install failed"
-grep -q '^extra_source_addrs' /etc/tsid/config.toml || fail "re-install overwrote the config"
-have_systemd || restart_agent
+step "upgrade in place"
+stop_manual
+install_peer || fail "re-install failed"
+grep -q '^extra_source_addrs.*127.0.0.1' "$CFG" || fail "re-install overwrote the config"
+start_peer
 wait_for 60 "login after re-install" login web true
 kill -0 "$session" || fail "re-install dropped an open session"
-ok "idempotent; config kept; session alive"
 
 step "revocation"
 policy '{"users": ["someone-else"]}'
@@ -326,18 +290,15 @@ wait_for 30 "re-grant" login web true
 ok "removing the grant revokes access; adding it back restores it"
 
 step "uninstall"
-if [ -f "$W/agent.pid" ]; then kill "$(cat "$W/agent.pid")" 2>/dev/null || true; fi
-SUDO_USER=tester SUDO_UID=$(id -u tester) sh "$ART/install.sh" --uninstall --purge || fail "uninstall failed"
-if grep -q tsid /home/tester/.ssh/config; then fail "sudo uninstall left the user's block"; fi
-[ "$(stat -c '%U' /home/tester/.ssh/config)" = tester ] || fail "sudo uninstall took ownership of ~/.ssh/config"
-"$SSHD" -t || fail "sshd -t fails after uninstall"
-[ "$(effective_akc)" = "$baseline_akc" ] || fail "AuthorizedKeysCommand not restored: $(effective_akc)"
-[ ! -e /usr/local/bin/tsid ] || fail "binary left behind"
-[ ! -e /etc/tsid ] || fail "config left behind after --purge"
-if id tsid >/dev/null 2>&1; then fail "tsid user left behind"; fi
-if have_systemd && [ -e /etc/systemd/system/tsid.service ]; then fail "unit left behind"; fi
-if [ -e /etc/init.d/tsid ]; then fail "init script left behind"; fi
-if command -v semodule >/dev/null 2>&1 && semodule -l | grep -qw tsid; then fail "selinux module left behind"; fi
+stop_manual
+install_peer --uninstall --purge || fail "uninstall failed"
+if grep -q tsid "$SSH/config"; then fail "outbound block left behind"; fi
+[ "$(cat "$KEYS")" = "# unrelated entry" ] || fail "authorized_keys was not restored"
+[ -f "$SSH/tsid/id_ed25519" ] || fail "identity lost"
+for file in "$CFG" "$BIN" /home/tester/.config/systemd/user/tsid.service /etc/systemd/system/tsid.service /etc/tsid /usr/local/bin/tsid; do
+	[ ! -e "$file" ] || fail "$file left behind"
+done
+if login web true 2>/dev/null; then fail "login still works after uninstall"; fi
 kill -0 "$session" || fail "uninstall dropped an open session"
 kill "$session" 2>/dev/null || true
 ok "clean uninstall; open session survived"

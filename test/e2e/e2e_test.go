@@ -77,7 +77,7 @@ func keygen(t *testing.T, path string) {
 	}
 }
 
-// authorizedKeys runs `tsid authorized-keys` on the server, as sshd would.
+// authorizedKeys reads the grant preview for legacy fixtures.
 func (e *env) authorizedKeys(user string) string {
 	out, err := e.server.tsid("authorized-keys", "--config", "config.toml", user)
 	if err != nil {
@@ -95,11 +95,14 @@ func (e *env) startSshdOnNewPort() {
 }
 
 // startSshd runs an unprivileged sshd on the server's loopback, which is
-// where userspace tailscaled delivers inbound connections. sshd only allows
-// AuthorizedKeysCommand for root-owned binaries, so ssh() copies the
-// command's output to AuthorizedKeysFile just before connecting.
+// where userspace tailscaled delivers inbound connections. The peer test
+// uses the agent-managed file directly. Legacy fixtures render a preview.
 func (e *env) startSshd() {
 	d := e.server.dir
+	keys := d
+	if e.direct {
+		keys = filepath.Join(d, ".ssh")
+	}
 	write(e.t, filepath.Join(d, "sshd_config"), fmt.Sprintf(`Port %d
 ListenAddress 127.0.0.1
 HostKey %s/host_key
@@ -109,7 +112,7 @@ StrictModes no
 UsePAM no
 PasswordAuthentication no
 KbdInteractiveAuthentication no
-`, e.sshPort, d, d, d))
+`, e.sshPort, d, d, keys))
 	sshdBin, err := exec.LookPath("/usr/sbin/sshd")
 	if err != nil {
 		e.t.Fatal(err)
@@ -130,7 +133,9 @@ func (e *env) ssh(host string) (string, error) {
 	return e.sshWithKey(host, "id_ed25519")
 }
 func (e *env) sshWithKey(host, key string) (string, error) {
-	write(e.t, filepath.Join(e.server.dir, "authorized_keys"), e.authorizedKeys(e.user))
+	if !e.direct {
+		write(e.t, filepath.Join(e.server.dir, "authorized_keys"), e.authorizedKeys(e.user))
+	}
 	d := e.laptop.dir
 	write(e.t, filepath.Join(d, "empty"), "")
 	cmd := exec.Command("ssh", "-F", "/dev/null",
@@ -428,6 +433,7 @@ func TestPersonalRotation(t *testing.T) {
 // Give each peer its own port and dial the other peer's port through SOCKS.
 func TestBidirectionalPeers(t *testing.T) {
 	e := setup(t, true)
+	e.direct = true
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ports := []int{freePort(t), freePort(t)}
@@ -474,11 +480,36 @@ func TestBidirectionalPeers(t *testing.T) {
 		}
 		return true
 	})
-	for range 2 {
+	for i := range 2 {
 		e.sshPort = freePort(t)
 		e.startSshd()
 		if out, err := e.sshWithKey(e.server.name, filepath.Join(e.laptop.dir, ".ssh/tsid/id_ed25519")); err != nil {
 			t.Fatalf("%s to %s: %v %s", e.laptop.name, e.server.name, err, out)
+		}
+		if i == 0 {
+			key := filepath.Join(e.laptop.dir, ".ssh/tsid/id_ed25519")
+			old, err := os.ReadFile(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(e.laptop.dir, "retired"), string(old))
+			if _, err := identity.Ensure(e.laptop.dir, true); err != nil {
+				t.Fatal(err)
+			}
+			pub, err := os.ReadFile(key + ".pub")
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "rotated managed key", 30*time.Second, func() bool {
+				data, _ := os.ReadFile(filepath.Join(e.server.dir, ".ssh/authorized_keys"))
+				return strings.Contains(string(data), strings.Fields(string(pub))[1])
+			})
+			if _, err := e.sshWithKey(e.server.name, "retired"); err == nil {
+				t.Fatal("retired key still works")
+			}
+			if out, err := e.sshWithKey(e.server.name, key); err != nil {
+				t.Fatalf("rotated login: %s %v", out, err)
+			}
 		}
 		e.sshd.stop()
 		e.server, e.laptop = e.laptop, e.server

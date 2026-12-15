@@ -1,12 +1,12 @@
 ---
 # Install or upgrade tsid on servers that are already on the tailnet.
 #
-#   ansible-playbook -i inventory deploy/ansible/tsid.yml -e tsid_login=deploy
+#   ansible-playbook -i inventory deploy/ansible/tsid.yml -u deploy
 #
 # Set tsid_shadow=true for the first, observe-only pass.
 - name: Install tsid
   hosts: all
-  become: true
+  become: false
   serial: "10%"
   vars:
     tsid_version: ""
@@ -18,16 +18,15 @@
     - name: Fetch the installer
       ansible.builtin.get_url:
         url: "{{ tsid_release_url }}/install.sh"
-        dest: /usr/local/sbin/tsid-install.sh
+        dest: "{{ ansible_env.HOME }}/tsid-install.sh"
         mode: "0755"
         force: true
 
     - name: Install the peer with explicit grants
       ansible.builtin.command:
-        argv: "{{ ['/usr/local/sbin/tsid-install.sh', '--policy', '--local-user', tsid_login] + (['--shadow'] if tsid_shadow | bool else []) }}"
-      register: tsid_install
-      changed_when: "'installed /usr/local/bin/tsid' in tsid_install.stdout"
+        argv: "{{ [ansible_env.HOME + '/tsid-install.sh', '--policy'] + (['--shadow'] if tsid_shadow | bool else []) }}"
+      changed_when: true
 
     - name: Check the installation
-      ansible.builtin.command: /usr/local/bin/tsid doctor
+      ansible.builtin.command: "{{ ansible_env.HOME }}/.local/bin/tsid doctor"
       changed_when: false

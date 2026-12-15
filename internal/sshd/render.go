@@ -1,5 +1,4 @@
-// Package sshd renders authorized_keys output for sshd's
-// AuthorizedKeysCommand and manages the sshd configuration drop-in.
+// Package sshd maintains the login's managed authorized_keys entries.
 package sshd
 
 import (
@@ -20,6 +19,10 @@ import (
 // extraSources are added to every from= restriction (see
 // config.ExtraSourceAddrs).
 func AuthorizedKeys(w io.Writer, g *store.Grants, user string, now time.Time, maxAge time.Duration, extraSources ...string) (int, error) {
+	return render(w, g, user, now, maxAge, false, extraSources...)
+}
+
+func render(w io.Writer, g *store.Grants, user string, now time.Time, maxAge time.Duration, expire bool, extraSources ...string) (int, error) {
 	if !store.Fresh(g.Heartbeat, now, maxAge) {
 		return 0, fmt.Errorf("tsid state is stale (heartbeat %s); refusing to authorize any key", describeAge(g.Heartbeat, now))
 	}
@@ -33,6 +36,17 @@ func AuthorizedKeys(w io.Writer, g *store.Grants, user string, now time.Time, ma
 			continue
 		}
 		prefix := Options(ng.IPs, opts, extraSources...)
+		if expire {
+			until := g.Heartbeat.Add(maxAge)
+			if !ng.Expires.IsZero() && ng.Expires.Before(until) {
+				until = ng.Expires
+			}
+			if !until.After(now) {
+				continue
+			}
+			// Older OpenSSH releases only understand system-local timestamps.
+			prefix += fmt.Sprintf(",expiry-time=\"%s\"", until.In(systemZone()).Format("20060102150405"))
+		}
 		for _, k := range ng.Keys {
 			fmt.Fprintf(w, "%s %s %s\n", prefix, k.String(), Comment(ng))
 			n++

@@ -15,4 +15,7 @@ packages:
 runcmd:
   - curl -fsSL https://tailscale.com/install.sh | sh
   - tailscale up --authkey=TSKEY --advertise-tags=tag:server
-  - curl -fsSL https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh | sh -s -- --policy --local-user deploy
+  # This example provisions a booted systemd host with a persistent user session.
+  - loginctl enable-linger deploy
+  - systemctl start "user@$(id -u deploy).service"
+  - su - deploy -c 'export XDG_RUNTIME_DIR=/run/user/$(id -u) && curl -fsSL https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh | sh -s -- --policy'

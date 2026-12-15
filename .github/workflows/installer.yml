@@ -4,7 +4,8 @@ on:
   pull_request:
     paths:
       - "scripts/**"
-      - "packaging/**"
+      - "cmd/tsid/**"
+      - "internal/agent/**"
       - "test/installer/**"
       - "internal/install/**"
       - "internal/service/**"
@@ -87,17 +88,13 @@ jobs:
           name: installer-art
           path: art
       - name: prepare the runner
-        # sshd refuses an AuthorizedKeysCommand under a directory others can
-        # write to, and runner images loosen /usr/local.
         run: |
-          sudo chown root:root /usr/local /usr/local/bin
-          sudo chmod 0755 /usr/local /usr/local/bin
           sudo systemctl start ssh
           chmod +x art/headscale art/tailscale art/tailscaled
       - name: system test
         run: sudo TSID_DISPOSABLE=1 sh art/system.sh art
 
-  # The .deb installs, configures and removes cleanly.
+  # The optional .deb distributes the binary only.
   package:
     needs: build
     runs-on: ubuntu-24.04
@@ -120,4 +117,4 @@ jobs:
         with:
           persist-credentials: false
       - run: sh scripts/install.sh --dry-run --version v0.0.0
-      - run: sudo sh scripts/install.sh --dry-run --version v0.0.0
+      - run: sh scripts/install.sh --policy --dry-run --version v0.0.0

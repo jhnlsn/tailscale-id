@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -44,9 +43,8 @@ type Server struct {
 	Capability    string
 	GrantTTL      time.Duration
 	StatePath     string
-	// StateMode is the state file's permission bits (default 0640). macOS
-	// uses 0644 because sshd runs the command as nobody there.
-	StateMode os.FileMode
+	// Publish runs in commit order under the grants lock. It must not call Server methods.
+	Publish func(*store.Grants) error
 	// RequireProof rejects login keys without a valid proof of possession.
 	RequireProof bool
 	Shadow       bool
@@ -186,11 +184,20 @@ func (s *Server) persistLocked() error {
 	s.grants.Schema = store.GrantSchemaVersion
 	s.grants.Heartbeat = s.now().UTC()
 	s.grants.Shadow = s.Shadow
-	mode := s.StateMode
-	if mode == 0 {
-		mode = 0o640
+	if err := store.WriteJSON(s.StatePath, s.grants, 0600); err != nil {
+		return err
 	}
-	return store.WriteJSON(s.StatePath, s.grants, mode)
+	if s.Publish != nil {
+		return s.Publish(s.grants)
+	}
+	return nil
+}
+
+// StopPublishing waits for in-flight writes before the agent releases its lock.
+func (s *Server) StopPublishing() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Publish = nil
 }
 
 // Heartbeat rewrites the state file with a fresh heartbeat. readers of the
@@ -373,7 +380,12 @@ func (s *Server) serveExchange(w http.ResponseWriter, r *http.Request, who *tail
 	}
 	s.Stats.exchange()
 
-	resp := s.apply(who, req, ev, st.Self)
+	resp, err := s.apply(who, req, ev, st.Self)
+	if err != nil {
+		s.log().Error("persisting grants", "err", err)
+		writeJSON(w, http.StatusServiceUnavailable, ErrorResponse{Error: "could not persist grants"})
+		return
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -400,7 +412,7 @@ func (s *Server) canPend(node string) bool {
 }
 
 // apply evaluates one exchange and updates the stored grant.
-func (s *Server) apply(who *tailnet.WhoIs, req *Request, ev *store.Evidence, self tailnet.Node) *Response {
+func (s *Server) apply(who *tailnet.WhoIs, req *Request, ev *store.Evidence, self tailnet.Node) (*Response, error) {
 	now := s.now().UTC()
 	rc := Receipt{AcceptedUsers: []string{}, AcceptedKeys: []string{}, Shadow: s.Shadow}
 
@@ -514,10 +526,11 @@ func (s *Server) apply(who *tailnet.WhoIs, req *Request, ev *store.Evidence, sel
 		rc.AcceptedKeys = fps(keys)
 		rc.ExpiresIn = int64(s.GrantTTL / time.Second)
 	}
-	if err := s.persistLocked(); err != nil {
-		s.log().Error("writing state failed", "err", err)
-	}
+	err := s.persistLocked()
 	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 
 	if event.Event != "" {
 		s.audit(store.AuditRecord{Event: event.Event, Node: event.Node, Name: event.Name,
@@ -540,7 +553,7 @@ func (s *Server) apply(who *tailnet.WhoIs, req *Request, ev *store.Evidence, sel
 		}
 	}
 	names := self.Names()
-	return &Response{Proto: Proto, NodeID: serverID, HostKeys: hk, Names: names, Receipt: rc}
+	return &Response{Proto: Proto, NodeID: serverID, HostKeys: hk, Names: names, Receipt: rc}, nil
 }
 
 func fps(keys []sshkeys.Key) []string {
@@ -649,7 +662,7 @@ func (s *Server) Recheck(ctx context.Context) (bool, error) {
 	}
 	if changed {
 		if err := s.persistLocked(); err != nil {
-			s.log().Error("writing state failed", "err", err)
+			firstErr = errors.Join(firstErr, err)
 		}
 	}
 	s.mu.Unlock()

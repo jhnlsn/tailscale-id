@@ -86,19 +86,17 @@ use separate device identities and narrow grants.
 
 ## Privileges
 
-The system service runs as the configured login. Key creation and SSH
-configuration in its home directory run with that account’s permissions.
-The SSH helper checks the requested account against the root-owned
-configuration before reading the login’s grant cache. It returns no keys
-for any other account or if the configuration is missing or invalid.
-On Linux and FreeBSD sshd runs `tsid authorized-keys` as the separate
-`tsid` account. On macOS it uses `nobody`. The helper makes no network
-calls. Where systemd already looks SSH keys up in user
-records (`userdbctl`, as on Arch Linux), sshd keeps running `userdbctl` as
-root, as systemd configures it, and `userdbctl` then starts
-`tsid authorized-keys`, which switches to the `tsid` user before reading the
-state. On SELinux systems, install adds a policy module
-containing a single file context so sshd may read that state.
+The installer and agent run as the login user. They do not install a
+privileged helper or change sshd. A user who can write the account's
+`authorized_keys` already controls SSH key access to that account.
+
+The agent replaces only its marked section of `~/.ssh/authorized_keys`
+using an atomic rename. OpenSSH enforces `from=` and `expiry-time` on
+each managed key. The deadline is the earlier of grant expiry and the last
+heartbeat plus `heartbeat_max_age` (10 minutes by default). If a write
+fails or the agent stops, the last successful entries may work until their
+deadlines. Expiry affects new connections. Keep the system clock and time
+zone accurate, as OpenSSH interprets these timestamps in local time.
 
 The install script and the release host are the root of trust for `curl | sh`.
 Releases are signed with keyless cosign and carry build provenance; see

@@ -48,23 +48,25 @@ accepted and why anything was rejected.
 
 **The server has a grant but sshd refuses the key**
 
-- `sudo -u tsid /usr/local/bin/tsid authorized-keys <user>` shows what sshd
-  gets.
+- Inspect `~/.ssh/authorized_keys` on the destination. Entries between
+  `# BEGIN tsid` and `# END tsid` should contain a future `expiry-time`.
+  `tsid authorized-keys "$(id -un)"` previews eligible grants, including in
+  shadow mode. The preview omits the file's heartbeat expiry.
+- Confirm SSH public key login is enabled and the server reads this file.
+  tsid refuses symlinks, hard-linked files, mismatched ownership, writable
+  group/other permissions, and incomplete or duplicate markers.
 - Connect through the tailnet name or IP. Keys carry `from=` with the client's
   tailnet addresses, so a LAN connection is refused.
 - With userspace networking, set `extra_source_addrs`
   ([configuration](configuration.md#userspace-networking)).
-- With SELinux, `tsid doctor` checks the state directory's label.
-- `sshd -T | grep -i authorizedkeyscommand` should name tsid. sshd keeps the
-  first value it reads, so a drop-in that sorts before `10-tsid.conf` wins.
-
 **Host key prompt still appears**
 `ssh -G <host> | grep -i knownhostscommand` should name tsid. Then
 `tsid known-hosts <host>` should print the host keys.
 
 ## Logs, audit, metrics
 
-- Logs: `journalctl -u tsid`, `/var/log/tsid.log` (OpenRC, macOS).
+- Use `journalctl --user -u tsid` on systemd or `agent.log` in the macOS
+  state directory. Foreground agents log to standard error.
 - `audit.jsonl` in the state directory records every grant added, refreshed,
   changed, dropped or rejected, with the reason and the `WhoIs` answer behind
   it. It is not rotated; add it to logrotate on busy servers.
@@ -73,12 +75,20 @@ accepted and why anything was rejected.
 
 ## Upgrading
 
-Run `sudo tsid upgrade` or repeat the installer from the same login.
-Keep an existing session open until a fresh login succeeds.
+Run `tsid upgrade` for releases that support user installation, or repeat
+`./tsid install` from a newer build as the same login. Stop a manually run
+agent first. Keep an existing session open until a fresh login succeeds.
 
-If you previously ran separate services, use the [unified installer](../README.md#personal-machines)
-on each machine. It preserves your dedicated key, retires the per-user service
-and archives the previous system state. The new system service runs as the
-login that invoked sudo. Review custom settings and reapply any extra targets
-with `--targets`. Existing policy requirements are preserved. Grants are
-now limited to the configured login and rebuilt on the next exchange.
+A system-wide installation must be retired by its administrator first.
+The installer checks for older units and the tsid sshd drop-in and refuses
+to start a competing user service. Review any old custom settings and
+select `--policy` again if the system installation required grants. A user
+install leaves system configuration and state untouched.
+
+## Uninstalling
+
+Run `tsid uninstall` to remove the user service, default state and both
+managed SSH sections. It preserves the dedicated identity and config.
+`--purge` also removes the config. A custom state directory stays in place.
+To remove the executable as well, use `sh install.sh --uninstall` from the
+matching user release. A manual agent must be stopped before uninstall.

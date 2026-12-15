@@ -27,17 +27,16 @@ var commands []command
 
 func init() {
 	commands = []command{
-		{name: "user-files", hidden: true, run: cmdUserFiles},
 		{name: "agent", summary: "Run the agent (started by the service manager)", run: cmdAgent},
 		{name: "rotate", summary: "Replace the dedicated SSH key pair", run: cmdRotate},
 		{name: "status", summary: "Show local login, heartbeat, peers and receipts", run: cmdStatus},
 		{name: "list", summary: "List incoming grants and trusted host keys", run: cmdList},
 		{name: "why", summary: "Explain why a key or user has access: why <SHA256:fingerprint|user>", run: cmdWhy},
 		{name: "doctor", summary: "Check the installation", run: cmdDoctor},
-		{name: "authorized-keys", summary: "Print authorized_keys lines for a user (called by sshd)", run: cmdAuthorizedKeys},
+		{name: "authorized-keys", summary: "Preview authorized_keys entries for the login", run: cmdAuthorizedKeys},
 		{name: "known-hosts", summary: "Print known_hosts lines for a host (called by ssh)", run: cmdKnownHosts},
 		{name: "install", summary: "Install one peer for the invoking account", run: cmdInstall},
-		{name: "uninstall", summary: "Remove tsid's services, configuration drop-ins and state", run: cmdUninstall},
+		{name: "uninstall", summary: "Remove the user service, managed SSH entries and local state", run: cmdUninstall},
 		{name: "upgrade", summary: "Re-run the installer for the latest (or --version) release", run: cmdUpgrade},
 		{name: "version", summary: "Print the version", run: func(context.Context, []string) error { fmt.Println(version.String()); return nil }},
 		{name: "debug", summary: "Low-level LocalAPI probes: debug status|whois <addr>|watch", run: cmdDebug, hidden: true},
@@ -104,22 +103,17 @@ func newFlags(name, usageLine string) *flag.FlagSet {
 	return fs
 }
 
-// Prefer the installed peer over any leftover v0.1 user configuration.
+// All commands use the invoking user's configuration. An explicit path
+// is useful for supervised agents and isolated tests.
 func resolveConfig(explicit string) (*config.Config, string, error) {
-	home, _ := os.UserHomeDir()
-	if explicit != "" {
-		c, err := config.Load(explicit, config.Peer, home)
-		return c, explicit, err
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, "", err
 	}
-	userPath := config.UserConfigPath(home)
-	_, userErr := os.Stat(userPath)
-	_, sysErr := os.Stat(config.SystemConfigPath)
-	if sysErr == nil {
-		c, err := config.Load(config.SystemConfigPath, config.Peer, home)
-		if err != nil || c.Role == config.Peer || os.Geteuid() == 0 || userErr != nil {
-			return c, config.SystemConfigPath, err
-		}
+	path := explicit
+	if path == "" {
+		path = config.UserConfigPath(home)
 	}
-	c, err := config.Load(userPath, config.RoleClient, home)
-	return c, userPath, err
+	c, err := config.Load(path, config.Peer, home)
+	return c, path, err
 }

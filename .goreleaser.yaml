@@ -51,17 +51,13 @@ nfpms:
     maintainer: jhnlsn <jhnlsn@users.noreply.github.com>
     license: Apache-2.0
     formats: [deb, rpm, apk]
-    # The same place install.sh uses, so `tsid install` and package upgrades
-    # act on one binary. sshd needs a root-owned path.
+    # Packages supply a binary that each login can use to install its own copy.
     bindir: /usr/local/bin
     contents:
       - src: LICENSE
         dst: /usr/share/doc/tsid/LICENSE
       - src: THIRD_PARTY_NOTICES
         dst: /usr/share/doc/tsid/THIRD_PARTY_NOTICES
-    scripts:
-      postinstall: packaging/postinstall.sh
-      preremove: packaging/preremove.sh
 
 checksum:
   name_template: checksums.txt
@@ -107,4 +103,4 @@ homebrew_casks:
     caveats: |
       tsid is not notarized by Apple. If macOS refuses to run it:
         xattr -d com.apple.quarantine "$(which tsid)"
-      Then set it up with `sudo tsid install`.
+      Then set it up with `tsid install`.
