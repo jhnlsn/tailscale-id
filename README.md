@@ -15,20 +15,8 @@ port (usually 22) in each direction you want to log in. No app grant is needed.
 On **each machine**, sign in as the non-root account you want to use and run
 the same command. Keep your current SSH session open while testing.
 
-**From this checkout**, build and install the peer with:
-
-~~~sh
-go build -o tsid ./cmd/tsid
-sudo ./tsid install
-tsid status
-~~~
-
-**Release installer (requires v0.2.0 or later).** The v0.1.0 release uses
-the previous installation flow. Check the [release version](https://github.com/jhnlsn/tailscale-id/releases/latest)
-before using this command.
-
 ```sh
-curl -fsSL https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh | sudo sh
+curl -fsSL https://github.com/jhnlsn/tailscale-id/releases/download/v0.2.0/install.sh | sudo sh
 tsid status
 ```
 
@@ -49,9 +37,9 @@ ssh john@mac
 ```
 
 With a package or extracted binary, run `sudo tsid install`. To preview
-the [installer](https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh),
+the [installer](https://github.com/jhnlsn/tailscale-id/releases/download/v0.2.0/install.sh),
 run `sh install.sh --dry-run`. Linux, macOS and FreeBSD builds are available.
-See [upgrading](docs/operations.md#upgrading) for the migration from v0.1.0.
+See [upgrading](docs/operations.md#upgrading) for existing installations.
 
 **Trust boundary.** Everyone able to run software on one of your personal
 devices may be able to publish their own key for the selected login.

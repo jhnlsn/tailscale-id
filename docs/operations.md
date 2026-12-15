@@ -76,20 +76,9 @@ accepted and why anything was rejected.
 Run `sudo tsid upgrade` or repeat the installer from the same login.
 Keep an existing session open until a fresh login succeeds.
 
-**Migrating from v0.1.0.** Use the new installer directly on each machine.
-The old upgrade command passes retired flags. The new installer removes
-the old per-user service, reuses the dedicated key, and installs a single
-system service running as that login. The system configuration takes
-precedence over the old per-user file. Reapply custom targets with
-`--targets` and review any other custom settings. Existing policy-based
-installations keep requiring grants and are now limited to the chosen
-login. The previous system state is archived with a `-v0.1` suffix. Peers rebuild grants on exchange. For a tagged machine,
-install with `--policy`. If a different login was configured, uninstall
-with `sudo tsid uninstall --purge` before changing it.
-
-Protocol v2 uses a publishing account for policy mode and an empty account for personal mode. Version 1 agents cannot exchange
-keys with version 2. Keep a working static key or console available, upgrade
-servers first and restart upgraded clients to republish. Servers discard
-old grants without an account. Check `tsid status` and confirm a new login
-before closing your existing session. Server JSON now indexes grants and
-pending keys by `node_id:account`.
+If you previously ran separate services, use the [unified installer](../README.md#personal-machines)
+on each machine. It preserves your dedicated key, retires the per-user service
+and archives the previous system state. The new system service runs as the
+login that invoked sudo. Review custom settings and reapply any extra targets
+with `--targets`. Existing policy requirements are preserved. Grants are
+now limited to the configured login and rebuilt on the next exchange.

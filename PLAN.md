@@ -1,8 +1,7 @@
 # Original tsid build plan
 
-> Historical design. The current [installation guide](README.md) and
-> [configuration reference](docs/configuration.md) supersede the separate
-> client and server setup described here.
+> Historical design. See the [installation guide](README.md) and
+> [configuration reference](docs/configuration.md) for current behavior.
 
 `tsid` is a small agent that distributes SSH keys between nodes on a tailnet, so plain OpenSSH works across the tailnet without Tailscale SSH and without a central key server. Access is defined in the tailnet policy file. Each node enforces it with standard `sshd`.
 
@@ -50,11 +49,11 @@ Consequences for the design:
 
 ## 3. How it works
 
-### 3.1 Roles
+### 3.1 Peers
 
-- **Client** (laptops, and servers that SSH elsewhere): publishes login keys and collects host keys.
-- **Server** (machines running sshd): accepts login keys and publishes host keys.
-- A server always includes the client role, so servers can SSH to each other when the policy allows it.
+Each agent publishes its login key, accepts eligible peers’ keys for its
+local login, and exchanges SSH host keys. Client and server below describe
+the two ends of a connection. Either machine can initiate an exchange.
 
 ### 3.2 Policy lives in the tailnet policy file
 
@@ -161,157 +160,24 @@ AuthorizedKeysCommandUser tsid
 - **Fails closed:** if the agent's heartbeat in the state file is older than 10 minutes, it prints nothing and logs a warning.
 - Static `authorized_keys` files keep working, which gives a break-glass path. sshd checks both.
 
-### 3.7 ssh integration (client)
+### 3.7 OpenSSH integration
 
-The drop-in file `/etc/ssh/ssh_config.d/50-tsid.conf`, or a block in `~/.ssh/config` for an install without root:
-
-```
-Host *.<tailnet>.ts.net 100.*
-  KnownHostsCommand /usr/local/bin/tsid known-hosts %H
-```
-
-- `tsid known-hosts <host>` reads the client state and prints host key lines for that name or IP.
-- An unknown host prints nothing, so ssh falls back to normal known_hosts behaviour.
-- OpenSSH older than 8.5 has no `KnownHostsCommand`. There, the agent maintains a managed file referenced by `GlobalKnownHostsFile` or `UserKnownHostsFile`.
+The installer adds a managed block in the login’s `~/.ssh/config`.
+OpenSSH uses the dedicated identity for exchanged hosts and consults
+`tsid known-hosts` for verified host keys.
 
 ### 3.8 Login keys
 
-| Node type | Keys published |
-|---|---|
-| Laptop | The user's keys, by default `~/.ssh/id_ed25519.pub` and `~/.ssh/id_ecdsa.pub` if they exist. Configurable, including keys on hardware tokens. |
-| Server | None by default. Set `login_keys` in config to let a service account on the server SSH elsewhere. |
-
-Login keys are never generated automatically for people.
-
----
+Each machine generates a dedicated Ed25519 key pair in `~/.ssh/tsid/`.
+Only the public key is shared. See [key rotation](README.md#rotate-the-key).
 
 ## 4. Installation
 
-### 4.1 The one-liner
-
-```sh
-# Server (runs sshd): needs root
-curl -fsSL https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh | sudo sh -s -- --server
-
-# Laptop / client: run as yourself; the script uses sudo only for the binary
-curl -fsSL https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh | sh -s -- --client
-```
-
-The script is served as a release asset, so a pinned version is just a different URL:
-`…/releases/download/v0.3.0/install.sh`.
-
-Everything is hosted on GitHub: source, builds, release assets and the install script. There's no separate domain or server to run (section 7.1).
-
-**For Go users:** `go install github.com/jhnlsn/tailscale-id/cmd/tsid@latest`, then `sudo tsid install --server` (or `tsid install --client`). The binary from `go install` lives in `~/go/bin`, which sshd won't accept for `AuthorizedKeysCommand`. So when `tsid install` runs from a path that isn't owned by root, it first copies itself to `/usr/local/bin/tsid` (owned by root, mode `0755`).
-
-**Flags** (each one can also be set with an environment variable, which suits cloud-init):
-
-| Flag | Env | Meaning |
-|---|---|---|
-| `--server` / `--client` | `TSID_ROLE` | Role. If missing, the script picks `server` on Linux with sshd present and `client` otherwise, and prints its choice. |
-| `--version vX.Y.Z` | `TSID_VERSION` | Pin a version. Defaults to the version the script was released with. |
-| `--shadow` | `TSID_SHADOW=1` | Run the agent and collect grants without connecting sshd (section 5). |
-| `--targets tag:a,tag:b` | `TSID_TARGETS` | Which peers the client contacts. |
-| `--dry-run` | `TSID_DRY_RUN=1` | Print every action without doing it. |
-| | `TSID_BASE_URL` | Download from somewhere other than GitHub Releases. Used by CI to test snapshot builds and by air-gapped mirrors. |
-| `--uninstall` | | Run `tsid uninstall`. |
-
-### 4.2 What `install.sh` does
-
-The script stays small and does only what has to happen before the binary exists. All the real setup is in `tsid install`, which is written in Go and tested.
-
-1. Wraps everything in a `main()` that runs only on the last line, so a partial download can't run half a script.
-2. Is POSIX `sh`, so it works on busybox, dash, and macOS. It needs `curl` or `wget`, `tar`, and `sha256sum` or `shasum`.
-3. Detects the OS (`linux`, `darwin`; `freebsd` later) and architecture (`amd64`, `arm64`, `armv7`).
-4. Checks that `tailscale` is installed and logged in. If not, it stops and points to Tailscale's install docs. It never installs Tailscale itself.
-5. Downloads `tsid_<ver>_<os>_<arch>.tar.gz` and `checksums.txt` from GitHub Releases and checks the SHA-256.
-6. If `cosign` is on the system, it also verifies the signature on `checksums.txt`. If not, it prints how to do so.
-7. Installs the binary to `/usr/local/bin/tsid` with root as owner and mode `0755`. sshd requires this for `AuthorizedKeysCommand`.
-8. Runs `tsid install --server|--client [flags]`. For the client role, that step runs as the invoking user (`$SUDO_USER` if the script is run under sudo).
-9. Prints the output of `tsid doctor` and the next steps.
-
-**Running it again upgrades in place.** The binary is replaced, the service restarted, and the config left untouched.
-
-**Supply-chain note.** With `curl | sh`, the script and the release host are the root of trust. The checksum mainly catches corruption, and it catches a tampered binary only when the signature is also verified. To reduce the risk:
-- only HTTPS URLs are used
-- immutable releases are turned on where GitHub offers them, so published assets can't be swapped
-- there are signed checksums and GitHub artifact attestations (`gh attestation verify`)
-- `--dry-run` shows what will happen
-- the docs show how to download, read, and then run the script
-
-### 4.3 What `tsid install --server` does
-
-The steps run in this order, and each can be repeated safely:
-
-1. Checks preconditions:
-   - root
-   - LocalAPI reachable and `BackendState == Running`
-   - `sshd` present, with its version detected
-   - no existing `AuthorizedKeysCommand` configured, or it stops and explains
-2. Creates the `tsid` system user (no login shell) and `/var/lib/tsid` (mode `0750`, owned by `tsid`).
-3. Writes `/etc/tsid/config.toml` with defaults if it doesn't exist yet.
-4. Writes the sshd drop-in from section 3.6.
-   - If sshd has no `Include sshd_config.d`, adds a marked block (`# BEGIN tsid` … `# END tsid`) to `sshd_config`.
-   - `--shadow` skips this step.
-5. Runs `sshd -t`. If it fails, removes the drop-in, restores the previous file, and stops.
-6. Reloads sshd with `systemctl reload ssh` or `sshd`, or `launchctl` on macOS. It reloads rather than restarts, so open sessions survive.
-7. Installs the service:
-   - **systemd:** `tsid.service` with `User=tsid`, `After=tailscaled.service`, `Wants=tailscaled.service`, `Restart=always`, `StateDirectory=tsid`, `ProtectSystem=strict`, `NoNewPrivileges=yes`.
-   - **macOS:** `/Library/LaunchDaemons/dev.tsid.agent.plist`.
-8. Also runs the client setup (section 4.4), at system level.
-9. Starts the service and waits up to 15 seconds for the first heartbeat.
-10. Runs `tsid doctor`.
-
-### 4.4 What `tsid install --client` does
-
-1. Writes the config to `~/.config/tsid/config.toml`, or `/etc/tsid/config.toml` as part of a server install.
-2. Installs the ssh client drop-in from section 3.7.
-   - The system drop-in needs sudo.
-   - With `--user-only`, it writes a marked block in `~/.ssh/config` instead.
-3. Installs a per-user service:
-   - macOS: a LaunchAgent at `~/Library/LaunchAgents/dev.tsid.agent.plist`
-   - Linux desktop: a `systemd --user` unit with `loginctl enable-linger` offered
-4. Starts the service, runs its first exchange round, and prints the receipts.
-
-### 4.5 `tsid uninstall`
-
-1. Stops and removes the services.
-2. Removes the drop-ins and marked blocks.
-3. Runs `sshd -t` and reloads sshd.
-4. Removes the state, the config (only with `--purge`), and the `tsid` user.
-
-Static `authorized_keys` files are never touched, so access through them survives an uninstall.
-
-### 4.6 New machines (cloud-init)
-
-```yaml
-runcmd:
-  - curl -fsSL https://tailscale.com/install.sh | sh
-  - tailscale up --authkey "${TS_AUTHKEY}" --advertise-tags=tag:server
-  - curl -fsSL https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh | sh -s -- --server
-```
-
-Clients notice the new peer on the IPN bus and push their keys to it straight away, so ops can SSH in within seconds of boot.
-
----
+Follow the [same installation procedure on every machine](README.md#personal-machines).
 
 ## 5. Rolling out to an existing fleet
 
-The first install has to use whatever access you already have: SSH, Tailscale SSH, or config management.
-
-1. **Policy.** Add the grant with the app capability and `tcp:7843`. Nothing changes yet.
-2. **Admin laptops.** Install with `--client`. Keys are published, but nothing uses them yet.
-3. **Canary server in shadow mode.** Install with `--server --shadow`. The agent collects grants, but sshd isn't connected. Check that `tsid authorized-keys ops` and `tsid list` show what you expect.
-4. **Turn the canary on.** Run `tsid install --server` again without `--shadow`. Keep a session open, then SSH in with a key that is *not* in the static `authorized_keys`.
-5. **The rest of the fleet,** in batches by tag. The same one-liner works in Ansible, SSM, or `for host in …; ssh`.
-6. **Cleanup, optional.**
-   - Cut the static `authorized_keys` down to one break-glass key.
-   - Turn off Tailscale SSH on each server with `tailscale set --ssh=false`.
-   - Remove the `ssh` rules from the policy file.
-
-**Lockout risk is low.** `AuthorizedKeysCommand` only adds keys, so static keys keep working. Granting more access than intended is the bigger risk, and that's what shadow mode is for.
-
----
+The [rollout guide](docs/rollout.md) covers explicit grants, shadow mode and rollback.
 
 ## 6. Operations
 
@@ -475,10 +341,10 @@ Prove the Tailscale integration before building on it.
 
 **Exit:** SSH from a laptop to a server works with no static key and no TOFU prompt, and removing the grant revokes access within seconds.
 
-### M3: installer and first release (v0.1)
+### M3: installer and release automation
 
 - `install.sh`.
-- `tsid install` and `uninstall` for both roles.
+- `tsid install` and `uninstall` for a single peer.
 - systemd and launchd services.
 - Shadow mode.
 - `doctor`.
@@ -576,7 +442,7 @@ Where the code differs from the sections above, the code and `docs/` are right.
 
 M0 to M5 and the packaging items from "Later" are implemented. Not done or not verified:
 
-- CI, end-to-end and installer workflows pass on GitHub Actions. The release workflow has not run and no release exists, so the one-line install URL does not work yet.
+- CI, end-to-end and installer workflows pass on GitHub Actions.
 - Not tested against Tailscale's hosted control plane (tests use Headscale).
 - Not tested: a macOS server install, the Mac App Store Tailscale variant, FreeBSD at run time, armv7 at run time. Arch Linux is tested in a container only.
 - Newer OpenSSH also creates an `ssh-mldsa44-ed25519` host key, which tsid does not distribute. Logins use the ed25519 key, and the agent logs a warning.
