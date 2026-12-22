@@ -95,8 +95,9 @@ using an atomic rename. OpenSSH enforces `from=` and `expiry-time` on
 each managed key. The deadline is the earlier of grant expiry and the last
 heartbeat plus `heartbeat_max_age` (10 minutes by default). If a write
 fails or the agent stops, the last successful entries may work until their
-deadlines. Expiry affects new connections. Keep the system clock and time
-zone accurate, as OpenSSH interprets these timestamps in local time.
+deadlines. Expiry affects new connections. OpenSSH interprets these
+timestamps in local time, so keep the system clock and time zone accurate.
+After a time zone change the agent rewrites them within a minute.
 
 The install script and the release host are the root of trust for `curl | sh`.
 Releases are signed with keyless cosign and carry build provenance; see

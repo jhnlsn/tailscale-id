@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -16,16 +15,21 @@ import (
 	"github.com/jhnlsn/tailscale-id/internal/sys"
 )
 
-// Read the machine time zone independently of a user's TZ override.
-var systemZone = sync.OnceValue(func() *time.Location {
-	data, err := os.ReadFile("/etc/localtime")
+// localtimePath holds the machine's time zone. Tests replace it.
+var localtimePath = "/etc/localtime"
+
+// systemZone reads the machine's time zone, ignoring a user's TZ override.
+// Do not cache it: the zone can change while the agent runs, and sshd would
+// then expire keys hours early or late.
+func systemZone() *time.Location {
+	data, err := os.ReadFile(localtimePath)
 	if err == nil {
 		if z, err := time.LoadLocationFromTZData("local", data); err == nil {
 			return z
 		}
 	}
 	return time.UTC
-})
+}
 
 // Prepare validates each component before creating anything beneath it.
 func Prepare(home string) error {
