@@ -75,9 +75,46 @@ accepted and why anything was rejected.
 
 ## Upgrading
 
-Run `tsid upgrade` for releases that support user installation, or repeat
-`./tsid install` from a newer build as the same login. Stop a manually run
-agent first. Keep an existing session open until a fresh login succeeds.
+Run upgrades as the login that owns the agent. No sudo is needed. Keep an
+SSH session open and upgrade one machine first. Stop a manually run agent
+before installing and start it again afterwards.
+
+**From v0.3.0**, choose a published 0.x user release from
+[GitHub Releases](https://github.com/jhnlsn/tailscale-id/releases) and
+replace `vX.Y.Z` below with its exact tag. Plain `upgrade` in v0.3.0
+follows GitHub's latest release, which could eventually be another major.
+
+```sh
+~/.local/bin/tsid upgrade --version vX.Y.Z
+~/.local/bin/tsid doctor
+~/.local/bin/tsid status
+```
+
+Test fresh SSH connections in both directions with a machine still on the
+old release. Then roll out that same tag to the rest, one machine at a time.
+For automation, use the same commands as each login with Ansible
+`serial: 1` and `become: false`. The bundled installation playbook
+selects `--policy`, so avoid it for personal machines. Peer versions in
+`status` reflect the last discovery and may take 15 minutes to refresh.
+
+**In this checkout**, `tsid upgrade --check` reports the selected release
+without running the installer. `tsid upgrade` selects the highest stable
+version within the installed major and skips an equal or older version.
+A major change or rollback requires an explicit `--version`. Read the
+migration notes first. There is no automatic update schedule.
+See the [compatibility policy](development.md#compatibility).
+
+### Package managers
+
+The Linux packages supply `/usr/local/bin/tsid`. Once you run
+`tsid install`, the service and SSH configuration use a separate copy at
+`~/.local/bin/tsid`. Updating the package alone leaves that copy unchanged.
+After updating a package, run `/usr/local/bin/tsid install` as the agent
+owner to refresh it (repeat `--shadow` if applicable), or manage the user
+copy directly with `~/.local/bin/tsid upgrade`.
+The optional Homebrew cask follows the same copy-on-install model.
+
+### Migrating system installations
 
 A system-wide installation must be retired by its administrator first.
 The installer checks for older units and the tsid sshd drop-in and refuses

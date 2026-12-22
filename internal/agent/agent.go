@@ -133,6 +133,11 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := os.MkdirAll(a.Cfg.StateDir, 0o700); err != nil {
 		return fmt.Errorf("state directory: %w", err)
 	}
+	// Load both caches before rechecking grants or publishing a heartbeat.
+	// Either file may be from a newer installation after a rollback.
+	if err := a.Client.Load(); err != nil {
+		return err
+	}
 	if a.Server != nil {
 		if err := a.Server.Load(); err != nil {
 			return err
@@ -152,9 +157,6 @@ func (a *Agent) Run(ctx context.Context) error {
 		if _, err := identity.Ensure(home, false); err != nil {
 			return err
 		}
-	}
-	if err := a.Client.Load(); err != nil {
-		return err
 	}
 	if err := a.Client.Heartbeat(); err != nil {
 		return fmt.Errorf("writing client state: %w", err)

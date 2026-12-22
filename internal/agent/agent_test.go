@@ -13,14 +13,53 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 
 	"github.com/jhnlsn/tailscale-id/internal/config"
+	"github.com/jhnlsn/tailscale-id/internal/store"
 	"github.com/jhnlsn/tailscale-id/internal/tailnet"
 )
+
+func TestNewerStateLeavesCachesAndAuthorizedKeysAlone(t *testing.T) {
+	for _, newer := range []string{store.GrantsFile, store.HostsFile} {
+		t.Run(newer, func(t *testing.T) {
+			cfg := config.Default(config.Peer, t.TempDir())
+			cfg.LocalUser = "deploy"
+			cfg.StateDir = t.TempDir()
+			sshDir := filepath.Join(cfg.Home, ".ssh")
+			if err := os.Mkdir(sshDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			files := map[string]string{
+				filepath.Join(cfg.StateDir, store.GrantsFile): `{"schema":2,"nodes":{}}`,
+				filepath.Join(cfg.StateDir, store.HostsFile):  `{"schema":1,"hosts":{}}`,
+				filepath.Join(sshDir, "authorized_keys"):      "# BEGIN tsid\n# managed\n# END tsid\n# unrelated\n",
+			}
+			files[filepath.Join(cfg.StateDir, newer)] = `{"schema":999,"future":true}`
+			for path, data := range files {
+				if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tn := tailnet.NewFake(tailnet.Node{StableID: "self"})
+			tn.SetBackendState("Stopped")
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if err := New(cfg, tn, slog.Default()).Run(ctx); err == nil || !strings.Contains(err.Error(), newer) {
+				t.Fatalf("expected startup to reject %s, got %v", newer, err)
+			}
+			for path, want := range files {
+				if got, err := os.ReadFile(path); err != nil || string(got) != want {
+					t.Errorf("startup changed %s: %q, err=%v", path, got, err)
+				}
+			}
+		})
+	}
+}
 
 func writeKey(t *testing.T, path string) {
 	t.Helper()

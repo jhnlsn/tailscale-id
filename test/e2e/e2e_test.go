@@ -100,7 +100,7 @@ func (e *env) startSshdOnNewPort() {
 func (e *env) startSshd() {
 	d := e.server.dir
 	keys := d
-	if e.direct {
+	if e.server.managed {
 		keys = filepath.Join(d, ".ssh")
 	}
 	write(e.t, filepath.Join(d, "sshd_config"), fmt.Sprintf(`Port %d
@@ -133,7 +133,7 @@ func (e *env) ssh(host string) (string, error) {
 	return e.sshWithKey(host, "id_ed25519")
 }
 func (e *env) sshWithKey(host, key string) (string, error) {
-	if !e.direct {
+	if !e.server.managed {
 		write(e.t, filepath.Join(e.server.dir, "authorized_keys"), e.authorizedKeys(e.user))
 	}
 	d := e.laptop.dir
@@ -141,7 +141,7 @@ func (e *env) sshWithKey(host, key string) (string, error) {
 	cmd := exec.Command("ssh", "-F", "/dev/null",
 		"-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
 		"-o", "UserKnownHostsFile=empty", "-o", "GlobalKnownHostsFile=empty",
-		"-o", "KnownHostsCommand="+e.b.tsid+" known-hosts --state-dir "+filepath.Join(d, "state")+" %H",
+		"-o", "KnownHostsCommand="+e.laptop.cli+" known-hosts --config config.toml --state-dir "+filepath.Join(d, "state")+" %H",
 		"-o", "ProxyCommand="+e.b.tailscale+" --socket=ts.sock nc %h %p",
 		"-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "ConnectTimeout=15",
 		"-i", key, "-p", strconv.Itoa(e.sshPort),
@@ -429,20 +429,28 @@ func TestPersonalRotation(t *testing.T) {
 	}
 }
 
+func TestBidirectionalPeers(t *testing.T) {
+	testBidirectional(t, "")
+}
+
 // Both tailscaled instances forward into the same loopback namespace.
 // Give each peer its own port and dial the other peer's port through SOCKS.
-func TestBidirectionalPeers(t *testing.T) {
+func testBidirectional(t *testing.T, release string) {
 	e := setup(t, true)
-	e.direct = true
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ports := []int{freePort(t), freePort(t)}
 	for ports[0] == ports[1] {
 		ports[1] = freePort(t)
 	}
-	var peers []*agent.Agent
-	for i, n := range []*node{e.server, e.laptop} {
+	nodes := []*node{e.server, e.laptop}
+	for i, n := range nodes {
 		keygen(t, filepath.Join(n.dir, "host_key"))
+		if i == 1 && release != "" {
+			n.startReleasePeer(release, ports[i], ports[1-i])
+			continue
+		}
+		n.managed = true
 		if _, err := identity.Ensure(n.dir, false); err != nil {
 			t.Fatal(err)
 		}
@@ -462,7 +470,6 @@ func TestBidirectionalPeers(t *testing.T) {
 		a := agent.New(cfg, tailnet.NewLocal(cfg.Socket), slog.Default())
 		a.Client.Port = ports[1-i]
 		a.SyncTick = time.Second
-		peers = append(peers, a)
 		done := make(chan error, 1)
 		go func() { done <- a.Run(ctx) }()
 		t.Cleanup(func() {
@@ -472,14 +479,7 @@ func TestBidirectionalPeers(t *testing.T) {
 			}
 		})
 	}
-	waitFor(t, "reciprocal grants and host keys", 90*time.Second, func() bool {
-		for _, a := range peers {
-			if len(a.Server.Grants().Nodes) != 1 || len(a.Client.Hosts().Hosts) != 1 {
-				return false
-			}
-		}
-		return true
-	})
+	e.checkExchange(release)
 	for i := range 2 {
 		e.sshPort = freePort(t)
 		e.startSshd()

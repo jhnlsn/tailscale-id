@@ -59,6 +59,37 @@ func TestCorruptStateIsAnError(t *testing.T) {
 	}
 }
 
+func TestStateSchemaCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		file string
+		load func(string) error
+		max  int
+	}{
+		{GrantsFile, func(p string) error { _, err := LoadGrants(p); return err }, GrantSchemaVersion},
+		{HostsFile, func(p string) error { _, err := LoadHosts(p); return err }, SchemaVersion},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), tc.file)
+			for _, obj := range []map[string]any{{}, {"schema": 1}, {"schema": tc.max, "extra": true}} {
+				if err := WriteJSON(path, obj, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := tc.load(path); err != nil {
+					t.Fatalf("supported state %v: %v", obj, err)
+				}
+			}
+			// Even if the format changed, tell the user which file needs a newer reader.
+			next := map[string]any{"schema": tc.max + 1, "heartbeat": false}
+			if err := WriteJSON(path, next, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.load(path); err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "upgrade tsid") {
+				t.Fatalf("expected a schema upgrade error for %s, got %v", path, err)
+			}
+		})
+	}
+}
+
 // A crash between writing the temp file and renaming it must leave the old
 // state intact and readable.
 func TestAtomicWriteCrashLeavesOldState(t *testing.T) {

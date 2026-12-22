@@ -37,11 +37,10 @@ const capName = "github.com/jhnlsn/tailscale-id/cap/ssh"
 type bins struct{ headscale, tailscaled, tailscale, tsid string }
 
 type env struct {
-	direct bool // sshd reads the peer's managed file
-	t      *testing.T
-	root   string // short path: unix sockets are limited to ~100 bytes
-	b      bins
-	user   string // local account sshd runs as
+	t    *testing.T
+	root string // short path: unix sockets are limited to ~100 bytes
+	b    bins
+	user string // local account sshd runs as
 
 	hsURL    string
 	hsConfig string
@@ -54,13 +53,15 @@ type env struct {
 }
 
 type node struct {
-	e      *env
-	name   string
-	dir    string
-	socks  string
-	daemon *proc
-	agent  *proc
-	ip     string
+	cli     string // this node's build of tsid
+	managed bool   // sshd reads the peer's managed file
+	e       *env
+	name    string
+	dir     string
+	socks   string
+	daemon  *proc
+	agent   *proc
+	ip      string
 }
 
 type proc struct {
@@ -354,7 +355,7 @@ func (e *env) nodeID(name string) string {
 }
 
 func (e *env) newNode(name string) *node {
-	n := &node{e: e, name: name, dir: filepath.Join(e.root, name), socks: "127.0.0.1:" + strconv.Itoa(freePort(e.t))}
+	n := &node{e: e, cli: e.b.tsid, name: name, dir: filepath.Join(e.root, name), socks: "127.0.0.1:" + strconv.Itoa(freePort(e.t))}
 	if err := os.MkdirAll(n.dir, 0o700); err != nil {
 		e.t.Fatal(err)
 	}
@@ -382,17 +383,17 @@ func (n *node) up(key string) {
 
 func (n *node) startAgent(config string) {
 	write(n.e.t, filepath.Join(n.dir, "config.toml"), config)
-	n.agent = n.e.start(n.name+"-agent", n.dir, []string{"SSH_AUTH_SOCK="}, n.e.b.tsid, "agent", "--config", "config.toml", "--debug")
+	n.agent = n.e.start(n.name+"-agent", n.dir, []string{"SSH_AUTH_SOCK="}, n.cli, "agent", "--config", "config.toml", "--debug")
 }
 
 // tsid runs a tsid CLI command against this node's config.
 func (n *node) tsid(args ...string) (string, error) {
-	return run(n.dir, n.e.b.tsid, args...)
+	return run(n.dir, n.cli, args...)
 }
 
 // tsidDebug runs `tsid debug ...` against this node's LocalAPI.
 func (n *node) tsidDebug(args ...string) (string, error) {
-	cmd := exec.Command(n.e.b.tsid, append([]string{"debug"}, args...)...)
+	cmd := exec.Command(n.cli, append([]string{"debug"}, args...)...)
 	cmd.Dir = n.dir
 	cmd.Env = append(os.Environ(), "TSID_SOCKET=ts.sock")
 	out, err := cmd.CombinedOutput()

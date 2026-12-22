@@ -175,7 +175,9 @@ func cmdStatus(ctx context.Context, args []string) error {
 	}
 	var grants *store.Grants
 	if cfg.Role != config.RoleClient {
-		grants, _ = store.LoadGrants(filepath.Join(cfg.StateDir, store.GrantsFile))
+		if grants, err = store.LoadGrants(filepath.Join(cfg.StateDir, store.GrantsFile)); err != nil {
+			return err
+		}
 	}
 	hosts, err := store.LoadHosts(filepath.Join(cfg.StateDir, store.HostsFile))
 	if err != nil {
@@ -544,52 +546,47 @@ func cmdUpgrade(ctx context.Context, args []string) error {
 	if _, err := loginAccount(); err != nil {
 		return err
 	}
-	fs := newFlags("upgrade", "[--version vX.Y.Z]")
-	ver := fs.String("version", "", "release to install (default: latest)")
+	fs := newFlags("upgrade", "[--check] [--version vX.Y.Z]")
+	check := fs.Bool("check", false, "report the selected release without running the installer")
+	ver := fs.String("version", "", "exact release to install (default: newest stable release in the current major)")
 	cfgPath := fs.String("config", "", "config file")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("upgrade takes only flags")
 	}
 	cfg, _, err := resolveConfig(*cfgPath)
 	if err != nil {
 		return err
 	}
-	base := os.Getenv("TSID_BASE_URL")
-	url := "https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh"
-	switch {
-	case base != "":
-		url = strings.TrimRight(base, "/") + "/install.sh"
-	case *ver != "":
-		url = "https://github.com/jhnlsn/tailscale-id/releases/download/" + *ver + "/install.sh"
-	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	res, err := http.DefaultClient.Do(req)
+	client := &http.Client{Timeout: 30 * time.Second}
+	current := version.Current()
+	tag, script, err := upgradeInstaller(ctx, client, current, *ver, os.Getenv("TSID_BASE_URL"))
 	if err != nil {
 		return err
 	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("downloading %s: %s", url, res.Status)
+	if script == nil {
+		fmt.Printf("tsid %s: no newer stable release in this major.\n", current)
+		return nil
+	}
+	if *check {
+		fmt.Printf("Installed %s, selected %s. No changes made.\n", current, tag)
+		return nil
 	}
 	f, err := os.CreateTemp("", "tsid-install-*.sh")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	if _, err := io.Copy(f, io.LimitReader(res.Body, 1<<20)); err != nil {
+	if _, err := f.Write(script); err != nil {
+		f.Close()
 		return err
 	}
-	f.Close()
+	if err := f.Close(); err != nil {
+		return err
+	}
 	argv := []string{f.Name()}
-	// Never hand control to a legacy system installer, even when a
-	// version was pinned or the latest release is still the system build.
-	script, err := os.ReadFile(f.Name())
-	if err != nil {
-		return err
-	}
-	if !strings.Contains(string(script), "# tsid-user-install-v1") {
-		return errors.New("release does not support user-only installation")
-	}
 	if cfg.PolicyOnly {
 		argv = append(argv, "--policy")
 	}
@@ -598,10 +595,7 @@ func cmdUpgrade(ctx context.Context, args []string) error {
 	}
 	cmd := exec.CommandContext(ctx, "sh", argv...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	cmd.Env = os.Environ()
-	if *ver != "" {
-		cmd.Env = append(cmd.Env, "TSID_VERSION="+*ver)
-	}
+	cmd.Env = append(os.Environ(), "TSID_VERSION="+tag)
 	return cmd.Run()
 }
 

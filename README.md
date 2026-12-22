@@ -49,9 +49,15 @@ ssh jhnlsn@web
 ssh john@mac
 ```
 
-Use `./tsid install --dry-run` to preview setup. Use builds that support
-user installation. The v0.2.0 release still installs a system service.
-See [upgrading](docs/operations.md#upgrading) for existing installations.
+Use `./tsid install --dry-run` to preview setup. For prebuilt binaries, see
+[GitHub Releases](https://github.com/jhnlsn/tailscale-id/releases).
+User installation starts with v0.3.0.
+
+**Rolling upgrades.** Starting with v0.3.0, minor and patch releases in
+the same major must work together in both directions, including during
+0.x. Breaking changes require a new major. See the
+[compatibility policy](docs/development.md#compatibility) and
+[upgrade guide](docs/operations.md#upgrading).
 
 **Trust boundary.** Everyone able to run software on one of your personal
 devices may be able to publish their own key for the selected login.
@@ -107,21 +113,43 @@ See [configuration](docs/configuration.md#capability) and the
 | `tsid why <fingerprint or user>` | Which node has access, through which grant, until when |
 | `tsid doctor` | Check the installation |
 | `tsid rotate` | Replace the dedicated client key pair |
-| `tsid upgrade` | Upgrade to the latest release |
+| `tsid upgrade --check` | Show the selected release without installing it |
+| `tsid upgrade` | Install the newest stable release in the current major if newer |
+| `tsid upgrade --version vX.Y.Z` | Install a specific user release, including a deliberate rollback or major upgrade |
 | `tsid uninstall` | Remove the user service, managed SSH sections and default state. Add `--purge` to remove the config. |
+
+The table describes this checkout. **On v0.3.0**, plain `tsid upgrade`
+follows GitHub's latest release and `--check` is unavailable. Use
+`--version` to pin the first upgrade.
 
 ## Verifying a download
 
-```sh
-gh attestation verify tsid_<ver>_linux_amd64.tar.gz --repo jhnlsn/tailscale-id
+Download the files first. For example, to check the v0.3.0 installer and
+Apple Silicon archive against the release workflow before running any code,
+use the [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify).
 
+```sh
+verify_release() {
+  gh attestation verify "$1" --repo jhnlsn/tailscale-id \
+    --signer-workflow jhnlsn/tailscale-id/.github/workflows/release.yml \
+    --source-ref refs/tags/v0.3.0
+}
+verify_release install.sh && verify_release tsid_0.3.0_darwin_arm64.tar.gz
+```
+
+You can also verify the signed checksum manifest and compare its hashes
+with your local files.
+
+```sh
 cosign verify-blob checksums.txt \
   --bundle checksums.txt.sigstore.json \
-  --certificate-identity-regexp '^https://github.com/jhnlsn/tailscale-id/.github/workflows/release.yml@refs/tags/v' \
+  --certificate-identity 'https://github.com/jhnlsn/tailscale-id/.github/workflows/release.yml@refs/tags/v0.3.0' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-`install.sh` runs the cosign check itself when `cosign` is installed.
+The installer checks the archive checksum and uses cosign when both the
+tool and signature bundle are available. `tsid upgrade` downloads and runs
+the installer without first verifying its attestation.
 
 ## Documentation
 
