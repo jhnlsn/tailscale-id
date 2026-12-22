@@ -45,7 +45,7 @@ func TestManagedKeys(t *testing.T) {
 			t.Fatal(fi, err)
 		}
 	}
-	for _, which := range []string{"other login", "shadow", "expired", "stale", "revoked", "uninstall"} {
+	for _, which := range []string{"other login", "shadow", "expired", "stale", "unverified", "revoked", "uninstall"} {
 		g = grants(now)
 		syncKeys("deploy")
 		login := "deploy"
@@ -58,6 +58,8 @@ func TestManagedKeys(t *testing.T) {
 			g.Nodes["nB"].Expires = now.Add(-time.Second)
 		case "stale":
 			g.Heartbeat = now.Add(-time.Hour)
+		case "unverified":
+			g.Nodes["nB"].Rechecked = now.Add(-11 * time.Minute)
 		case "revoked":
 			delete(g.Nodes, "nB")
 		case "uninstall":

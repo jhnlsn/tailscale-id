@@ -175,7 +175,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	heartbeat := time.NewTicker(min(HeartbeatInterval, a.Cfg.HeartbeatMaxAge.Duration/3))
 	defer heartbeat.Stop()
-	recheck := time.NewTicker(a.Cfg.RecheckInterval.Duration)
+	// Published keys expire heartbeat_max_age after the last recheck.
+	recheck := time.NewTicker(min(a.Cfg.RecheckInterval.Duration, a.Cfg.HeartbeatMaxAge.Duration/3))
 	defer recheck.Stop()
 	syncT := time.NewTicker(tick)
 	defer syncT.Stop()

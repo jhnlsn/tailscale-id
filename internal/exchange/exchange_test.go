@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -23,6 +24,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/jhnlsn/tailscale-id/internal/proof"
+	"github.com/jhnlsn/tailscale-id/internal/sshd"
 	"github.com/jhnlsn/tailscale-id/internal/sshkeys"
 	"github.com/jhnlsn/tailscale-id/internal/store"
 	"github.com/jhnlsn/tailscale-id/internal/tailnet"
@@ -513,6 +515,65 @@ func TestRecheckKeepsGrantsWhileTailscaleStopped(t *testing.T) {
 	h.srv.Recheck(context.Background())
 	if len(h.srv.Grants().Nodes) != 0 {
 		t.Fatal("TTL not enforced while tailscaled was not running")
+	}
+}
+
+// brokenWhoIs is a tailnet whose identity lookups can fail.
+type brokenWhoIs struct {
+	*tailnet.Fake
+	fail bool
+}
+
+func (b *brokenWhoIs) WhoIs(ctx context.Context, addr, capability string) (*tailnet.WhoIs, error) {
+	if b.fail {
+		return nil, errors.New("LocalAPI unavailable")
+	}
+	return b.Fake.WhoIs(ctx, addr, capability)
+}
+
+// Heartbeats show that the agent is alive, not that a grant still holds.
+// They must not extend a policy grant that can't be verified.
+func TestUnverifiedPolicyGrantLapses(t *testing.T) {
+	const maxAge = 10 * time.Minute
+	h := newHarness(t)
+	tn := &brokenWhoIs{Fake: h.srvTN}
+	h.srv.TN = tn
+	h.srv.GrantTTL = 24 * time.Hour
+	published := 0
+	h.srv.Publish = func(g *store.Grants) error {
+		var b bytes.Buffer
+		var err error
+		published, err = sshd.AuthorizedKeys(&b, g, testAccount, h.clock(), maxAge)
+		return err
+	}
+	pass := func(d time.Duration) {
+		t.Helper()
+		for end := h.clock().Add(d); h.clock().Before(end); {
+			h.advance(time.Minute)
+			h.srv.Recheck(t.Context())
+			if err := h.srv.Heartbeat(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	h.sync(false)
+	pass(time.Hour)
+	if published != 1 {
+		t.Fatal("verified grant lapsed")
+	}
+	tn.fail = true
+	pass(maxAge - 2*time.Minute)
+	if published != 1 {
+		t.Fatal("a short lookup failure dropped the grant")
+	}
+	pass(4 * time.Minute)
+	if published != 0 {
+		t.Fatal("grant outlived heartbeat_max_age without verification")
+	}
+	// The key returns with the first successful recheck, not the next heartbeat.
+	tn.fail = false
+	if _, err := h.srv.Recheck(t.Context()); err != nil || published != 1 {
+		t.Fatalf("grant not restored: published=%d err=%v", published, err)
 	}
 }
 

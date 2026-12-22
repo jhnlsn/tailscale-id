@@ -92,8 +92,9 @@ privileged helper or change sshd. A user who can write the account's
 
 The agent replaces only its marked section of `~/.ssh/authorized_keys`
 using an atomic rename. OpenSSH enforces `from=` and `expiry-time` on
-each managed key. The deadline is the earlier of grant expiry and the last
-heartbeat plus `heartbeat_max_age` (10 minutes by default). If a write
+each managed key. The deadline is `heartbeat_max_age` (10 minutes by
+default) after the last heartbeat or the last successful check of that
+device, whichever is older, and never later than grant expiry. If a write
 fails or the agent stops, the last successful entries may work until their
 deadlines. Expiry affects new connections. OpenSSH interprets these
 timestamps in local time, so keep the system clock and time zone accurate.

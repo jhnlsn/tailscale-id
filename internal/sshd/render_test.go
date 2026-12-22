@@ -19,15 +19,15 @@ func grants(now time.Time) *store.Grants {
 		Heartbeat: now,
 		Nodes: map[string]*store.NodeGrant{
 			"nB": {StableID: "nB", Account: "deploy", Name: "laptop",
-				IPs:     []netip.Addr{netip.MustParseAddr("100.64.0.2"), netip.MustParseAddr("fd7a:115c:a1e0::2")},
-				Users:   policy.Grant{"ops": {}, "deploy": {"no-agent-forwarding", "no-pty"}},
-				Keys:    []sshkeys.Key{{Type: "ssh-ed25519", Data: k1, Comment: "me"}},
-				Expires: now.Add(time.Hour)},
+				IPs:       []netip.Addr{netip.MustParseAddr("100.64.0.2"), netip.MustParseAddr("fd7a:115c:a1e0::2")},
+				Users:     policy.Grant{"ops": {}, "deploy": {"no-agent-forwarding", "no-pty"}},
+				Keys:      []sshkeys.Key{{Type: "ssh-ed25519", Data: k1, Comment: "me"}},
+				Rechecked: now, Expires: now.Add(time.Hour)},
 			"nA": {StableID: "nA", Name: "ci runner",
-				IPs:     []netip.Addr{netip.MustParseAddr("100.64.0.3")},
-				Users:   policy.Grant{"deploy": {}},
-				Keys:    []sshkeys.Key{{Type: "ssh-ed25519", Data: k1}},
-				Expires: now.Add(-time.Second)}, // expired
+				IPs:       []netip.Addr{netip.MustParseAddr("100.64.0.3")},
+				Users:     policy.Grant{"deploy": {}},
+				Keys:      []sshkeys.Key{{Type: "ssh-ed25519", Data: k1}},
+				Rechecked: now, Expires: now.Add(-time.Second)}, // expired
 		},
 	}
 }

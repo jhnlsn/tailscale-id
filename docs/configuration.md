@@ -35,7 +35,7 @@ controls which keys can authenticate to the account.
 | `grant_ttl` | `24h` | A grant not refreshed in this time is dropped. |
 | `refresh_interval` | `30m` | How often a client re-sends its keys. |
 | `recheck_interval` | `5s` | How often a server re-checks its grants against `tailscaled`. |
-| `heartbeat_max_age` | `10m` | Limit how long managed entries remain valid after the last heartbeat. |
+| `heartbeat_max_age` | `10m` | Limit how long managed entries remain valid after the last heartbeat or successful check of the device. |
 | `shadow` | `false` | Collect grants and remove any managed incoming keys. |
 | `require_proof` | `false` | Also require proof of key ownership in policy mode. |
 | `prove_keys` | true | Sign each key, using `ssh-agent` or an unencrypted private key beside the `.pub` file. |
