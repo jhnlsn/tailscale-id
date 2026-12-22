@@ -69,7 +69,9 @@ accepted and why anything was rejected.
   state directory. Foreground agents log to standard error.
 - `audit.jsonl` in the state directory records every grant added, refreshed,
   changed, dropped or rejected, with the reason and the `WhoIs` answer behind
-  it. It is not rotated; add it to logrotate on busy servers.
+  it.
+- At 10 MiB, `audit.jsonl` and the macOS `agent.log` move to a `.1` file that
+  replaces the previous one, so each takes about 20 MiB at most.
 - Set `metrics.port` for Prometheus: grants, authorized keys, exchanges,
   rejections and heartbeat age.
 

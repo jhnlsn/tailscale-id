@@ -23,6 +23,8 @@ const (
 	GrantsFile = "state.json"
 	HostsFile  = "hosts.json"
 	AuditFile  = "audit.jsonl"
+	// AgentLogFile receives the agent's output where launchd runs it.
+	AgentLogFile = "agent.log"
 	// KnownHostsFile is a rendered known_hosts file for OpenSSH older than
 	// 8.5, which lacks KnownHostsCommand.
 	KnownHostsFile = "known_hosts"

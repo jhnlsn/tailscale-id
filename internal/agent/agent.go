@@ -230,6 +230,10 @@ func (a *Agent) Run(ctx context.Context) error {
 }
 
 func (a *Agent) heartbeat() {
+	// launchd appends our output to this file and never rotates it.
+	if err := store.TrimLog(os.Stderr, filepath.Join(a.Cfg.StateDir, store.AgentLogFile), store.MaxLogBytes); err != nil {
+		a.Log.Warn("trimming agent log", "err", err)
+	}
 	if a.Server != nil {
 		if err := a.Server.Heartbeat(); err != nil {
 			a.Log.Error("server heartbeat", "err", err)

@@ -127,7 +127,7 @@ func Peer(ctx context.Context, e *sys.Env, o Options) (bool, error) {
 		}
 	}
 	start := time.Now()
-	started, err := service.InstallUser(ctx, e, bin, cfgPath, o.Home, filepath.Join(cfg.StateDir, "agent.log"))
+	started, err := service.InstallUser(ctx, e, bin, cfgPath, o.Home, filepath.Join(cfg.StateDir, store.AgentLogFile))
 	if err != nil {
 		return false, err
 	}
