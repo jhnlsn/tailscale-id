@@ -72,7 +72,7 @@ func TestDiscoveryRequiresActiveCaller(t *testing.T) {
 	p.Expired = true
 	h.srvTN.SetPeer(p)
 	for range 2 {
-		req := httptest.NewRequest(http.MethodGet, infoPath, nil)
+		req := httptest.NewRequest(http.MethodGet, "http://100.64.0.1:7843"+infoPath, nil)
 		req.RemoteAddr = "127.0.0.1:1111"
 		w := httptest.NewRecorder()
 		h.srv.Handler().ServeHTTP(w, req)

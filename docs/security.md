@@ -74,6 +74,9 @@ use separate device identities and narrow grants.
   networking uses 127.0.0.1 for local forwarding. All endpoints require
   a verified, unexpired peer through `WhoIs`. Discovery and key exchange
   share rate limits.
+- Discovery and key exchange refuse requests that come from a web page. A
+  browser has the same tailnet identity as its device, so agents must connect
+  by address, send JSON and carry no `Origin` header.
 - With `require_proof`, a node must also sign with the private key of each
   login key it publishes.
 

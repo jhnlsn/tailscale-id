@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -293,6 +294,22 @@ func evidence(remote string, who *tailnet.WhoIs) *store.Evidence {
 	return e
 }
 
+// fromWebPage reports whether a request looks like it came from a web page
+// rather than an agent. A browser shares its device's tailnet identity, so
+// WhoIs can't tell them apart. Agents of every release connect by address and
+// send neither header. A name in Host is what DNS rebinding produces.
+func fromWebPage(r *http.Request) bool {
+	if len(r.Header.Values("Origin")) > 0 || r.Header.Get("Sec-Fetch-Site") != "" {
+		return true
+	}
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	_, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	return err != nil
+}
+
 func (s *Server) authenticated(next func(http.ResponseWriter, *http.Request, *tailnet.WhoIs)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 
@@ -312,6 +329,10 @@ func (s *Server) authenticated(next func(http.ResponseWriter, *http.Request, *ta
 		if !s.allow("*") {
 			s.Stats.reject("rate limited")
 			writeJSON(w, http.StatusTooManyRequests, ErrorResponse{Error: "rate limited"})
+			return
+		}
+		if fromWebPage(r) {
+			s.fail(w, http.StatusForbidden, "browser requests are not accepted", store.AuditRecord{Evidence: evidence(r.RemoteAddr, nil)})
 			return
 		}
 		who, err := s.TN.WhoIs(r.Context(), r.RemoteAddr, s.Capability)
@@ -337,6 +358,12 @@ func (s *Server) serveExchange(w http.ResponseWriter, r *http.Request, who *tail
 	ev := evidence(r.RemoteAddr, who)
 	base := store.AuditRecord{Node: who.Node.StableID, Name: who.Node.ShortName, Evidence: ev}
 
+	// A web page can send other types without asking; JSON needs a CORS
+	// preflight, which this server never answers.
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		s.fail(w, http.StatusUnsupportedMediaType, "content type must be application/json", base)
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBytes)
 	req, err := DecodeRequest(r.Body)
 	if err != nil {

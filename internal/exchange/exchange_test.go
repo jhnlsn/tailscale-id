@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -307,6 +308,70 @@ func TestNodeIDMismatch(t *testing.T) {
 	audit, _ := os.ReadFile(h.srv.Audit.Path())
 	if !strings.Contains(string(audit), `"rejected"`) {
 		t.Fatalf("rejection not audited: %s", audit)
+	}
+}
+
+// Browsers on a personal device share its tailnet identity, so a web page must
+// not be able to change that device's grant or read this node's identity.
+func TestBrowserRequestsAreRefused(t *testing.T) {
+	h := newHarness(t)
+	h.sync(false)
+	before := h.srv.Grants().Nodes[grantID(clientNode.StableID, testAccount)]
+	if before == nil {
+		t.Fatal("no grant to protect")
+	}
+	noKeys := fmt.Sprintf(`{"proto":2,"node_id":%q,"account":%q,"login_keys":[]}`, clientNode.StableID, testAccount)
+	newKeys, _ := json.Marshal(Request{Proto: Proto, Account: testAccount, NodeID: clientNode.StableID, LoginKeys: []LoginKey{{Key: newKey(t).String()}}})
+	for _, tc := range []struct {
+		name, method, path, body, host string
+		header                         map[string]string
+		want                           int
+	}{
+		{"form post", "POST", Path, noKeys, "", map[string]string{"Content-Type": "text/plain;charset=UTF-8"}, http.StatusUnsupportedMediaType},
+		{"no content type", "POST", Path, noKeys, "", nil, http.StatusUnsupportedMediaType},
+		{"cross-origin", "POST", Path, string(newKeys), "", map[string]string{"Content-Type": "application/json", "Origin": "https://evil.example"}, http.StatusForbidden},
+		{"opaque origin", "POST", Path, string(newKeys), "", map[string]string{"Content-Type": "application/json", "Origin": "null"}, http.StatusForbidden},
+		{"fetch metadata", "GET", infoPath, "", "", map[string]string{"Sec-Fetch-Site": "same-origin"}, http.StatusForbidden},
+		{"rebound name", "POST", Path, string(newKeys), "evil.example:7843", map[string]string{"Content-Type": "application/json"}, http.StatusForbidden},
+		{"rebound name reading info", "GET", infoPath, "", "evil.example:7843", nil, http.StatusForbidden},
+		{"preflight", "OPTIONS", Path, "", "", map[string]string{"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"}, http.StatusMethodNotAllowed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(tc.method, h.hs.URL+tc.path, strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Host = tc.host
+			for k, v := range tc.header {
+				req.Header.Set(k, v)
+			}
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(res.Body)
+			res.Body.Close()
+			if res.StatusCode != tc.want || strings.Contains(string(body), serverNode.StableID) || res.Header.Get("Access-Control-Allow-Origin") != "" {
+				t.Fatalf("status %d, want %d: %s", res.StatusCode, tc.want, body)
+			}
+			after := h.srv.Grants().Nodes[grantID(clientNode.StableID, testAccount)]
+			if after == nil || !slices.Equal(fps(after.Keys), fps(before.Keys)) {
+				t.Fatal("request changed the grant")
+			}
+		})
+	}
+	// What released agents send: an address as the host, over IPv4 or IPv6.
+	for _, host := range []string{"100.64.0.1:7843", "[fd7a:115c:a1e0::1]:7843", "100.64.0.1"} {
+		req, _ := http.NewRequest("GET", h.hs.URL+infoPath, nil)
+		req.Host = host
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("host %s: status %d", host, res.StatusCode)
+		}
 	}
 }
 

@@ -21,7 +21,8 @@ func TestV2PolicyRequestCompatibility(t *testing.T) {
 	h.srvTN.SetCaps("nCLI", `{"users":["deploy","other"],"options":["no-pty"]}`)
 	handler := h.srv.Handler()
 	send := func(body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/v1/exchange", strings.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "http://100.64.0.1:7843/v1/exchange", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
 		req.RemoteAddr = "127.0.0.1:12345"
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
