@@ -107,6 +107,13 @@ The install script and the release host are the root of trust for `curl | sh`.
 Releases are signed with keyless cosign and carry build provenance; see
 [verifying a download](../README.md#verifying-a-download).
 
+`tsid upgrade` verifies the signed checksum list for the exact version before
+it runs the installer, and gives the installer those same verified files. This
+protects against changed release files, a compromised download host and an old
+release passed off as a new one. It does not protect against someone who can
+publish a release from this repository. Sigstore's trusted keys are fetched on
+each upgrade, starting from a root of trust built into tsid.
+
 ## Reporting
 
 Please report vulnerabilities privately through GitHub's "Report a

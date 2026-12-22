@@ -119,14 +119,20 @@ See [configuration](docs/configuration.md#capability) and the
 | `tsid uninstall` | Remove the user service, managed SSH sections and default state. Add `--purge` to remove the config. |
 
 The table describes this checkout. **On v0.3.0**, plain `tsid upgrade`
-follows GitHub's latest release and `--check` is unavailable. Use
-`--version` to pin the first upgrade.
+follows GitHub's latest release, `--check` is unavailable, and the download
+isn't verified. Use `--version` to pin the first upgrade, and see below to
+verify it first.
 
 ## Verifying a download
 
-Download the files first. For example, to check the v0.3.0 installer and
-Apple Silicon archive against the release workflow before running any code,
-use the [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify).
+`tsid upgrade` does this for you. Before running anything, it checks that
+this repository's release workflow signed the files for that exact version,
+using Sigstore's public keys. It refuses the upgrade if a signature is missing
+or wrong. You don't need extra tools.
+
+For a first install, download the files and check them yourself before running
+any code. This checks the v0.3.0 installer and Apple Silicon archive with the
+[GitHub CLI](https://cli.github.com/manual/gh_attestation_verify).
 
 ```sh
 verify_release() {
@@ -147,9 +153,9 @@ cosign verify-blob checksums.txt \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-The installer checks the archive checksum and uses cosign when both the
-tool and signature bundle are available. `tsid upgrade` downloads and runs
-the installer without first verifying its attestation.
+The installer always checks the archive's checksum. If `cosign` is installed
+it also requires a valid signature. Without `cosign` it says that the
+signature was not checked.
 
 ## Documentation
 

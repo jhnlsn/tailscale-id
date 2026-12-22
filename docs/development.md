@@ -29,6 +29,7 @@ sudo TSID_DISPOSABLE=1 sh art/system.sh art
 | `internal/policy` | Capability parsing and merging |
 | `internal/exchange` | Wire format, server, client |
 | `internal/store` | State files and audit log |
+| `internal/release` | Release signature checks |
 | `internal/sshd`, `internal/sshclient` | OpenSSH integration |
 | `internal/install`, `internal/service`, `internal/sys` | Setup and service managers |
 
@@ -52,6 +53,9 @@ This guarantee also applies to 0.x, which is stricter than
   Keep `state.json` at schema 2 and `hosts.json` at schema 1 in 0.x. Older
   writers can discard extra fields. Store new data separately if losing
   it would change access decisions.
+- Keep signing `checksums.txt` from `.github/workflows/release.yml`, with
+  `install.sh` and every archive listed in it. `tsid upgrade` refuses a release
+  signed by any other workflow, so renaming that file strands installed agents.
 - Before a major release, document the migration and rollback path and
   update `version.Major` and the compatibility baseline. A breaking
   installer must refuse unpinned upgrades from v0.3.0, which follows

@@ -102,6 +102,9 @@ selects `--policy`, so avoid it for personal machines. Peer versions in
 **In this checkout**, `tsid upgrade --check` reports the selected release
 without running the installer. `tsid upgrade` selects the highest stable
 version within the installed major and skips an equal or older version.
+It verifies the release's signature first, so the machine must be able to reach
+`tuf-repo-cdn.sigstore.dev` as well as GitHub. `TSID_BASE_URL` can name an HTTPS
+mirror of a signed release.
 A major change or rollback requires an explicit `--version`. Read the
 migration notes first. There is no automatic update schedule.
 See the [compatibility policy](development.md#compatibility).

@@ -141,14 +141,17 @@ check_tailscale() {
 	fi
 }
 
-# cosign_verify checks checksums.txt against its Sigstore bundle. cosign 2.x
-# needs to be told the bundle uses the new format; 3.x does it by default.
+# cosign_verify checks that this release's workflow run signed checksums.txt.
+# Naming the exact tag stops an older signed release being served as this one.
+# cosign 2.x needs to be told the bundle uses the new format; 3.x does it by
+# default.
 cosign_verify() {
+	[ -n "$VERSION" ] || die "pass --version so the signature can be checked against that release"
 	for flag in "" --new-bundle-format; do
 		# shellcheck disable=SC2086 # an empty flag must vanish
 		cosign verify-blob "$1/checksums.txt" $flag \
 			--bundle "$1/checksums.txt.sigstore.json" \
-			--certificate-identity-regexp "^https://github.com/$REPO/.github/workflows/release.yml@refs/tags/v" \
+			--certificate-identity "https://github.com/$REPO/.github/workflows/release.yml@refs/tags/$VERSION" \
 			--certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null 2>&1 && return 0
 	done
 	return 1
@@ -162,13 +165,17 @@ verify() {
 	got=$(cd "$dir" && $SHA "$file" | awk '{ print $1 }')
 	[ "$want" = "$got" ] || die "checksum mismatch for $file (expected $want, got $got)"
 	say "checksum OK for $file"
-	if command -v cosign >/dev/null 2>&1 && [ -f "$dir/checksums.txt.sigstore.json" ]; then
+	if ! command -v cosign >/dev/null 2>&1; then
+		say "cosign is not installed, so the signature was not checked here."
+		say "The checksum alone only guards against corruption. To check the origin:"
+		say "  gh attestation verify $file --repo $REPO"
+	elif [ -f "$dir/checksums.txt.sigstore.json" ]; then
 		cosign_verify "$dir" ||
 			die "cosign signature verification of checksums.txt failed"
 		say "cosign signature OK"
 	else
-		say "cosign not found; the checksum guards against corruption only. To check the signature too:"
-		say "  gh attestation verify $file --repo $REPO"
+		# Only local builds are unsigned (see main).
+		say "local files have no signature; checked the checksum only"
 	fi
 }
 
@@ -269,7 +276,17 @@ main() {
 		trap 'rm -rf "$TMP"' EXIT INT TERM
 		fetch "$BASE/$TARBALL" "$TMP/$TARBALL"
 		fetch "$BASE/checksums.txt" "$TMP/checksums.txt"
-		fetch "$BASE/checksums.txt.sigstore.json" "$TMP/checksums.txt.sigstore.json" 2>/dev/null || true
+		if command -v cosign >/dev/null 2>&1; then
+			# Every release is signed, so a missing signature is suspicious.
+			# Files built on this machine may not be.
+			case "$BASE" in
+			file://*) fetch "$BASE/checksums.txt.sigstore.json" "$TMP/checksums.txt.sigstore.json" 2>/dev/null || true ;;
+			*)
+				fetch "$BASE/checksums.txt.sigstore.json" "$TMP/checksums.txt.sigstore.json" ||
+					die "could not download the signature of checksums.txt; refusing to install an unverified release"
+				;;
+			esac
+		fi
 		verify "$TMP" "$TARBALL"
 		tar -xzf "$TMP/$TARBALL" -C "$TMP" tsid
 		BIN="$TMP/tsid"

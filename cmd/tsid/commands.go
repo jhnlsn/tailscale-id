@@ -8,9 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"runtime"
@@ -543,60 +541,7 @@ func cmdUninstall(ctx context.Context, args []string) error {
 }
 
 func cmdUpgrade(ctx context.Context, args []string) error {
-	if _, err := loginAccount(); err != nil {
-		return err
-	}
-	fs := newFlags("upgrade", "[--check] [--version vX.Y.Z]")
-	check := fs.Bool("check", false, "report the selected release without running the installer")
-	ver := fs.String("version", "", "exact release to install (default: newest stable release in the current major)")
-	cfgPath := fs.String("config", "", "config file")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() != 0 {
-		return errors.New("upgrade takes only flags")
-	}
-	cfg, _, err := resolveConfig(*cfgPath)
-	if err != nil {
-		return err
-	}
-	client := &http.Client{Timeout: 30 * time.Second}
-	current := version.Current()
-	tag, script, err := upgradeInstaller(ctx, client, current, *ver, os.Getenv("TSID_BASE_URL"))
-	if err != nil {
-		return err
-	}
-	if script == nil {
-		fmt.Printf("tsid %s: no newer stable release in this major.\n", current)
-		return nil
-	}
-	if *check {
-		fmt.Printf("Installed %s, selected %s. No changes made.\n", current, tag)
-		return nil
-	}
-	f, err := os.CreateTemp("", "tsid-install-*.sh")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err := f.Write(script); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	argv := []string{f.Name()}
-	if cfg.PolicyOnly {
-		argv = append(argv, "--policy")
-	}
-	if cfg.Shadow {
-		argv = append(argv, "--shadow")
-	}
-	cmd := exec.CommandContext(ctx, "sh", argv...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	cmd.Env = append(os.Environ(), "TSID_VERSION="+tag)
-	return cmd.Run()
+	return newUpgrader().run(ctx, args)
 }
 
 func cmdDebug(ctx context.Context, args []string) error {
