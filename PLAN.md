@@ -91,7 +91,7 @@ The capability value is a JSON object:
 | `users` | list of strings, required | Local accounts the source may log in as. `root` is allowed only if listed explicitly. Wildcards are not supported in v1. |
 | `options` | list of strings, optional | `authorized_keys` options, from an allowlist: `no-pty`, `no-agent-forwarding`, `no-port-forwarding`, `no-X11-forwarding`, `command="..."`. Anything else is rejected and logged. |
 
-**When several grants apply to the same source,** follow Tailscale's guidance and use the most permissive result. Users are combined. For each user, if any entry grants that user without options, there are no options. Otherwise the options from the matching entries are intersected.
+**When several grants apply to the same source,** users are combined. For each user, an entry without options wins. Otherwise the options from the matching entries all apply, and conflicting forced commands grant nothing. (An earlier version intersected the options, which could widen access.)
 
 The capability name must be under a namespace you control. The default is the project's GitHub path, `github.com/jhnlsn/tailscale-id/cap/ssh`, so no separate domain is needed. It's configurable.
 

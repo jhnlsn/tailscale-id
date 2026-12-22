@@ -5,16 +5,19 @@
 //
 //	{ "users": ["ops", "deploy"], "options": ["no-pty"] }
 //
-// When several grants apply to the same source, the most permissive result
-// wins: users are combined, and for each user the options are dropped if any
-// entry grants that user without options, otherwise the options common to all
-// entries granting that user are kept.
+// When several grants apply to the same source, users are combined. For each
+// user an entry whose options are a subset of another entry's replaces it, so
+// an entry without options wins outright. The options of the remaining entries
+// all apply, because one authorized_keys line cannot express "either of these"
+// and dropping an option would give more access than any entry allows. If they
+// force different commands, the user gets no access and a problem is reported.
 package policy
 
 import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -105,11 +108,7 @@ func NormalizeOption(opt string) (string, error) {
 // a restriction tsid doesn't understand never turns into unrestricted access.
 // Individual invalid user names are dropped from their entry.
 func Evaluate(values []json.RawMessage) (Grant, []Problem) {
-	type perUser struct {
-		unrestricted bool
-		sets         [][]string
-	}
-	acc := map[string]*perUser{}
+	acc := map[string][]optionSet{}
 	var problems []Problem
 
 	for i, raw := range values {
@@ -136,26 +135,19 @@ func Evaluate(values []json.RawMessage) (Grant, []Problem) {
 				problems = append(problems, Problem{Entry: i, Reason: fmt.Sprintf("user %q: invalid account name", u)})
 				continue
 			}
-			pu := acc[u]
-			if pu == nil {
-				pu = &perUser{}
-				acc[u] = pu
-			}
-			if len(opts) == 0 {
-				pu.unrestricted = true
-			} else {
-				pu.sets = append(pu.sets, opts)
-			}
+			acc[u] = append(acc[u], optionSet{entry: i, opts: opts})
 		}
 	}
 
 	g := Grant{}
-	for u, pu := range acc {
-		if pu.unrestricted {
-			g[u] = []string{}
+	for _, u := range slices.Sorted(maps.Keys(acc)) {
+		opts, conflict := merge(acc[u])
+		if conflict >= 0 {
+			problems = append(problems, Problem{Entry: conflict,
+				Reason: fmt.Sprintf("user %q: forced command differs from another entry's; user not granted", u)})
 			continue
 		}
-		g[u] = intersect(pu.sets)
+		g[u] = opts
 	}
 	return g, problems
 }
@@ -188,13 +180,39 @@ func normalizeOptions(in []string) ([]string, error) {
 	return out, nil
 }
 
-func intersect(sets [][]string) []string {
-	if len(sets) == 0 {
-		return []string{}
+// optionSet is the options one capability entry puts on a user.
+type optionSet struct {
+	entry int
+	opts  []string
+}
+
+// merge combines the entries for one user (see the package comment). conflict
+// is the entry whose forced command differs from an earlier one, or -1.
+func merge(sets []optionSet) (opts []string, conflict int) {
+	opts = []string{}
+	command := ""
+	for _, s := range sets {
+		if slices.ContainsFunc(sets, func(o optionSet) bool {
+			return len(o.opts) < len(s.opts) && subset(o.opts, s.opts)
+		}) {
+			continue // A less restricted entry already allows all of this.
+		}
+		for _, o := range s.opts {
+			if strings.HasPrefix(o, `command="`) {
+				if command != "" && command != o {
+					return nil, s.entry
+				}
+				command = o
+			}
+			if !slices.Contains(opts, o) {
+				opts = append(opts, o)
+			}
+		}
 	}
-	out := append([]string{}, sets[0]...)
-	for _, s := range sets[1:] {
-		out = slices.DeleteFunc(out, func(o string) bool { return !slices.Contains(s, o) })
-	}
-	return out
+	sort.Strings(opts)
+	return opts, -1
+}
+
+func subset(a, b []string) bool {
+	return !slices.ContainsFunc(a, func(o string) bool { return !slices.Contains(b, o) })
 }

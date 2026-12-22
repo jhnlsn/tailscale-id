@@ -2,6 +2,7 @@ package policy
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -27,13 +28,39 @@ func TestEvaluate(t *testing.T) {
 			Grant{"deploy": {"no-agent-forwarding", "no-pty"}}, 0},
 		{"union of users", []string{`{"users":["a"]}`, `{"users":["b"]}`}, Grant{"a": {}, "b": {}}, 0},
 		{"unrestricted wins", []string{`{"users":["a"],"options":["no-pty"]}`, `{"users":["a"]}`}, Grant{"a": {}}, 0},
-		{"options intersect", []string{
+		{"least restricted entry wins", []string{
+			`{"users":["a"],"options":["no-pty","no-port-forwarding"]}`,
+			`{"users":["a"],"options":["no-pty"]}`,
+		}, Grant{"a": {"no-pty"}}, 0},
+		{"overlapping options all apply", []string{
 			`{"users":["a"],"options":["no-pty","no-port-forwarding"]}`,
 			`{"users":["a"],"options":["no-pty","no-agent-forwarding"]}`,
-		}, Grant{"a": {"no-pty"}}, 0},
-		{"disjoint options means none", []string{
+		}, Grant{"a": {"no-agent-forwarding", "no-port-forwarding", "no-pty"}}, 0},
+		{"disjoint options all apply", []string{
 			`{"users":["a"],"options":["no-pty"]}`,
 			`{"users":["a"],"options":["no-port-forwarding"]}`,
+		}, Grant{"a": {"no-port-forwarding", "no-pty"}}, 0},
+		{"command survives an unrelated option", []string{
+			`{"users":["a"],"options":["command=\"backup\""]}`,
+			`{"users":["a"],"options":["no-pty"]}`,
+		}, Grant{"a": {`command="backup"`, "no-pty"}}, 0},
+		{"different commands grant nothing", []string{
+			`{"users":["a","b"],"options":["command=\"rrsync /a\""]}`,
+			`{"users":["a"],"options":["command=\"rrsync /b\""]}`,
+		}, Grant{"b": {`command="rrsync /a"`}}, 1},
+		{"same command twice", []string{
+			`{"users":["a"],"options":["command=\"backup\"","no-pty"]}`,
+			`{"users":["a"],"options":["command=\"backup\""]}`,
+		}, Grant{"a": {`command="backup"`}}, 0},
+		{"an entry within another doesn't conflict", []string{
+			`{"users":["a"],"options":["no-pty"]}`,
+			`{"users":["a"],"options":["command=\"x\"","no-pty"]}`,
+			`{"users":["a"],"options":["command=\"y\"","no-pty"]}`,
+		}, Grant{"a": {"no-pty"}}, 0},
+		{"unrestricted wins over commands", []string{
+			`{"users":["a"],"options":["command=\"x\""]}`,
+			`{"users":["a"],"options":["command=\"y\""]}`,
+			`{"users":["a"]}`,
 		}, Grant{"a": {}}, 0},
 		{"root only when listed", []string{`{"users":["root"]}`}, Grant{"root": {}}, 0},
 		{"unknown option drops entry", []string{`{"users":["a"],"options":["permitopen=\"x:1\""]}`, `{"users":["b"]}`},
@@ -71,6 +98,43 @@ func TestNormalizeOptionRejectsInjection(t *testing.T) {
 	} {
 		if _, err := NormalizeOption(o); err == nil {
 			t.Errorf("NormalizeOption(%q) accepted", o)
+		}
+	}
+}
+
+// Merging must never give more access than some single entry gives: the
+// result keeps every restriction of at least one entry for that user.
+func TestMergeNeverWidensAccess(t *testing.T) {
+	sets := [][]string{
+		{}, {"no-pty"}, {"no-port-forwarding"}, {"no-pty", "no-port-forwarding"},
+		{`command="x"`}, {`command="y"`}, {`command="x"`, "no-pty"}, {`command="y"`, "no-port-forwarding"},
+	}
+	for _, a := range sets {
+		for _, b := range sets {
+			for _, c := range sets {
+				entries := [][]string{a, b, c}
+				var in []string
+				for _, opts := range entries {
+					e, err := json.Marshal(Entry{Users: []string{"u"}, Options: opts})
+					if err != nil {
+						t.Fatal(err)
+					}
+					in = append(in, string(e))
+				}
+				g, problems := Evaluate(raws(in...))
+				got, ok := g["u"]
+				if !ok {
+					if len(problems) == 0 {
+						t.Fatalf("%q: refused without a reported problem", in)
+					}
+					continue
+				}
+				if !slices.ContainsFunc(entries, func(e []string) bool {
+					return !slices.ContainsFunc(e, func(o string) bool { return !slices.Contains(got, o) })
+				}) {
+					t.Fatalf("%q: merged to %q, which is wider than every entry", in, got)
+				}
+			}
 		}
 	}
 }

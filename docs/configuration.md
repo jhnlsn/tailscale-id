@@ -77,10 +77,18 @@ These rules apply when `policy_only` is enabled.
 An entry with any other option is ignored completely, so a typo can never
 widen access.
 
-When several grants apply to one source, the most permissive result wins:
-users are combined, and for each user the options are dropped if any entry
-grants that user without options. Otherwise the options shared by all entries
-for that user apply.
+When several grants apply to one source, their users are combined. For each
+user:
+
+- An entry without options wins, and the user is unrestricted. More generally,
+  an entry is ignored if another entry has only some of its options.
+- Otherwise the options of all remaining entries apply together. Two entries
+  with `no-pty` and `no-port-forwarding` give a key with both.
+- Entries that force different commands give no access for that user, and the
+  receipt reports the conflict.
+
+v0.3.0 and earlier kept only the options shared by all entries, so two
+different forced commands produced an unrestricted key.
 
 ## Userspace networking
 
