@@ -9,6 +9,7 @@ package proof
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -44,13 +45,47 @@ type Signer func(key sshkeys.Key) (ssh.Signer, func(), error)
 
 // Sign produces a proof for key.
 func Sign(find Signer, clientID, serverID, account string, key sshkeys.Key, now time.Time) (*Proof, error) {
+	return sign(find, key, now, Message(clientID, serverID, account, key, now.Unix()))
+}
+
+// Presentation authenticates an exact list of extra keys with a proved
+// login key. The remote devices keep their own private keys.
+type Presentation struct {
+	Keys   []sshkeys.DeviceKey `json:"keys"`
+	Signer string              `json:"signer"`
+	Proof  *Proof              `json:"proof"`
+}
+
+func (p *Presentation) message(clientID, serverID, account string, unix int64) []byte {
+	// Separate domain from login proofs, with unambiguous field boundaries.
+	msg, _ := json.Marshal([]any{"tsid-presentation-v1", clientID, serverID, account, unix, p.Signer, p.Keys})
+	return msg
+}
+
+func SignPresentation(find Signer, clientID, serverID, account string, key sshkeys.Key, keys []sshkeys.DeviceKey, now time.Time) (*Presentation, error) {
+	p := &Presentation{Keys: keys, Signer: key.Fingerprint()}
+	var err error
+	p.Proof, err = sign(find, key, now, p.message(clientID, serverID, account, now.Unix()))
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func (p *Presentation) Verify(clientID, serverID, account string, key sshkeys.Key, now time.Time) error {
+	if p.Proof == nil || p.Signer != key.Fingerprint() {
+		return errors.New("missing presentation signature or wrong signer")
+	}
+	return verify(p.Proof, key, now, p.message(clientID, serverID, account, p.Proof.Time))
+}
+
+func sign(find Signer, key sshkeys.Key, now time.Time, msg []byte) (*Proof, error) {
 	s, done, err := find(key)
 	if err != nil {
 		return nil, err
 	}
 	defer done()
 	unix := now.Unix()
-	msg := Message(clientID, serverID, account, key, unix)
 	var sig *ssh.Signature
 	// Never produce SHA-1 RSA signatures.
 	if as, ok := s.(ssh.AlgorithmSigner); ok && key.Type == ssh.KeyAlgoRSA {
@@ -69,6 +104,10 @@ func Verify(p *Proof, clientID, serverID, account string, key sshkeys.Key, now t
 	if p == nil {
 		return errors.New("no proof of possession")
 	}
+	return verify(p, key, now, Message(clientID, serverID, account, key, p.Time))
+}
+
+func verify(p *Proof, key sshkeys.Key, now time.Time, msg []byte) error {
 	if d := now.Sub(time.Unix(p.Time, 0)); d > MaxSkew || d < -MaxSkew {
 		return fmt.Errorf("proof timestamp is %s off; check both clocks", d.Round(time.Second))
 	}
@@ -87,7 +126,7 @@ func Verify(p *Proof, clientID, serverID, account string, key sshkeys.Key, now t
 	if err != nil {
 		return err
 	}
-	if err := pk.Verify(Message(clientID, serverID, account, key, p.Time), &sig); err != nil {
+	if err := pk.Verify(msg, &sig); err != nil {
 		return errors.New("proof signature does not verify")
 	}
 	return nil

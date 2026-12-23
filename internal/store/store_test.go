@@ -227,3 +227,67 @@ func TestTrimLog(t *testing.T) {
 		t.Fatalf("log %q, previous %q", read(p), read(p+".1"))
 	}
 }
+
+func TestStateOrdering(t *testing.T) {
+	ng := &Grants{Nodes: map[string]*NodeGrant{
+		"a:ops": {Name: "web", StableID: "a", Account: "ops"},
+		"a:dev": {Name: "web", StableID: "a", Account: "dev"},
+		"b:dev": {Name: "web", StableID: "b", Account: "dev"},
+		"c:ops": {Name: "db", StableID: "c", Account: "ops"},
+	}}
+	var got []string
+	for _, n := range ng.SortedNodes() {
+		got = append(got, n.StableID+":"+n.Account)
+	}
+	if strings.Join(got, ",") != "c:ops,a:dev,a:ops,b:dev" {
+		t.Errorf("grant order: %v", got)
+	}
+	h := &Hosts{Hosts: map[string]*HostEntry{
+		"a": {StableID: "a", Names: []string{"web"}},
+		"b": {StableID: "b"},
+		"c": {StableID: "c", Names: []string{"db"}},
+	}}
+	got = nil
+	for _, e := range h.SortedHosts() {
+		got = append(got, e.StableID)
+	}
+	if strings.Join(got, ",") != "b,c,a" {
+		t.Errorf("host order: %v", got)
+	}
+}
+
+func TestStateWriteFailures(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "existing")
+	if err := os.Mkdir(dest, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteJSON(dest, &Hosts{}, 0600); err == nil {
+		t.Fatal("replaced a directory")
+	}
+	if err := WriteJSON(filepath.Join(dir, "bad"), make(chan int), 0600); err == nil {
+		t.Fatal("wrote invalid JSON")
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 || !files[0].IsDir() {
+		t.Fatalf("failed writes left files: %v, %v", files, err)
+	}
+}
+
+func TestAuditRotationFailure(t *testing.T) {
+	a := NewAudit(filepath.Join(t.TempDir(), AuditFile))
+	a.max = 1
+	if err := a.Write(AuditRecord{Event: EventGrantAdded}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(a.Path()+".1", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Write(AuditRecord{Event: EventGrantDropped}); err == nil {
+		t.Fatal("rotation failure ignored")
+	}
+	data, err := os.ReadFile(a.Path())
+	var r AuditRecord
+	if err != nil || json.Unmarshal(data, &r) != nil || r.Event != EventGrantAdded {
+		t.Fatalf("lost previous record: %s, %v", data, err)
+	}
+}

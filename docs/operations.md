@@ -22,6 +22,58 @@ peers per pass. Successful probes refresh after 15 minutes. Failed probes
 retry after 30 seconds with exponential backoff up to five minutes. Removed
 and expired peers disappear on the next discovery pass.
 
+## Managing presented keys
+
+On a peer with tsid installed, choose the Tailscale device that will
+initiate SSH. Use its short name, full DNS name, tailnet IP or stable ID.
+The agent saves the stable ID, so the device can change addresses or names.
+If a replacement device takes over a name, import its keys separately.
+
+```sh
+# Choose one input. Files and standard input can contain multiple public keys.
+tsid present add --from ipad ~/Downloads/termius.pub
+tsid present add --from ipad --key 'ssh-ed25519 AAAA... ipad'
+ssh-add -L | tsid present add --from ipad -
+tsid present add --from ipad --github USER --dry-run
+tsid present add --from ipad --github USER --fingerprint 'SHA256:...'
+```
+
+`--dry-run` previews the selection without changing state. Compare the
+fingerprint with the SSH client. Omitting `--fingerprint` imports all keys
+in the input, including all keys returned by the
+[GitHub public SSH keys API](https://docs.github.com/en/rest/users/keys#list-public-keys-for-a-user).
+The SSH client needs the matching private key. Only public keys go into
+`presented.json` in the importing peer's state directory. Duplicate imports
+for one device are harmless. The limit is 16 key and device pairs.
+Changes on GitHub or in the original file have no effect after import.
+
+The agent rereads imports during its normal checks. The defaults are five
+seconds for local grants and ten seconds for outgoing sync. The importing
+peer skips outgoing key exchanges to the selected source. Discovery may
+still probe it. The iPad can sleep between connections. It needs Tailscale
+active for SSH and direct access to the destination's SSH port.
+
+- Run `tsid present list` on the importer to see the saved fingerprints and
+  device IDs. `tsid status` shows the number of imports in local grants and
+  exchange errors. If a receiver does not advertise support, check its
+  version, `require_proof` setting and userspace networking mode. Only
+  ordinary login keys are sent to such a receiver.
+- Run `tsid list` or `tsid why 'SHA256:...'` on each destination to check
+  the effective grant. A row such as `ipad (via laptop)` identifies both
+  the SSH source and the presenter. Verify the host key in Termius
+  independently, for example by comparing it with the output of
+  `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the destination
+  when using its Ed25519 host key.
+- Run `tsid present remove --from ipad 'SHA256:...'` with the saved device
+  name or ID to withdraw one binding. Omit `--from` to withdraw the fingerprint
+  from all devices on that importer. Repeat on any other importing peers.
+  Keep the agent running to deliver the change. An unreachable peer can
+  retain its last grant until expiry (24 hours by default). For a lost
+  device, revoke the device in Tailscale immediately.
+
+The [security model](security.md#presented-keys) explains the additional
+checks for policy mode, source addresses and signatures.
+
 ## Behaviour under failure
 
 | Situation | What happens |

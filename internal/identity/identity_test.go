@@ -74,3 +74,48 @@ func TestRefuseUnmanagedIdentity(t *testing.T) {
 		t.Fatal("overwrote existing file")
 	}
 }
+
+func TestUnsafeIdentityIsPreserved(t *testing.T) {
+	if _, err := Ensure(t.TempDir(), true); err == nil {
+		t.Fatal("rotated a missing identity")
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(pub, priv string) error
+	}{
+		{"public directory", func(pub, priv string) error { return os.Chmod(filepath.Dir(pub), 0755) }},
+		{"public private key", func(pub, priv string) error { return os.Chmod(priv, 0644) }},
+		{"unreadable key", func(pub, priv string) error { return os.WriteFile(priv, []byte("not a key"), 0600) }},
+		{"missing private key", func(pub, priv string) error { return os.Remove(priv) }},
+		{"missing public key", func(pub, priv string) error { return os.Remove(pub) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			if _, err := Ensure(home, false); err != nil {
+				t.Fatal(err)
+			}
+			pub := PublicPath(home)
+			priv := strings.TrimSuffix(pub, ".pub")
+			if err := tc.change(pub, priv); err != nil {
+				t.Fatal(err)
+			}
+			read := func(path string) []byte {
+				t.Helper()
+				b, err := os.ReadFile(path)
+				if err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+				return b
+			}
+			originalPub, originalPriv := read(pub), read(priv)
+			for _, rotate := range []bool{false, true} {
+				if _, err := Ensure(home, rotate); err == nil {
+					t.Fatalf("unsafe identity accepted, rotate=%v", rotate)
+				}
+				if !bytes.Equal(originalPub, read(pub)) || !bytes.Equal(originalPriv, read(priv)) {
+					t.Fatal("refusal changed identity files")
+				}
+			}
+		})
+	}
+}

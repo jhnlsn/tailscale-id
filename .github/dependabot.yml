@@ -2,6 +2,8 @@ version: 2
 updates:
   - package-ecosystem: gomod
     directory: /
+    commit-message:
+      prefix: "build(deps)"
     schedule:
       interval: weekly
     groups:
@@ -9,6 +11,8 @@ updates:
         patterns: ["golang.org/x/*"]
   - package-ecosystem: github-actions
     directory: /
+    commit-message:
+      prefix: "ci(deps)"
     schedule:
       interval: weekly
     groups:

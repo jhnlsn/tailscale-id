@@ -82,8 +82,19 @@ changelog:
   sort: asc
   filters:
     exclude:
-      - "^docs:"
-      - "^test:"
+      - '^(docs|test)(\([^)]+\))?:'
+  groups:
+    - title: Breaking changes
+      regexp: '^[a-z]+(\([^)]+\))?!:'
+      order: 0
+    - title: Features
+      regexp: '^feat(\([^)]+\))?:'
+      order: 1
+    - title: Bug fixes
+      regexp: '^fix(\([^)]+\))?:'
+      order: 2
+    - title: Other changes
+      order: 3
 
 release:
   extra_files:

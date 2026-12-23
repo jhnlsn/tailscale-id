@@ -38,23 +38,26 @@ const GrantSchemaVersion = 2
 
 // NodeGrant holds one publishing account on one client node.
 type NodeGrant struct {
-	OwnerID   int64         `json:"owner_id,omitempty"`
-	Account   string        `json:"account"`
-	StableID  string        `json:"stable_id"`
-	Name      string        `json:"name"`
-	UserLogin string        `json:"user_login,omitempty"`
-	IPs       []netip.Addr  `json:"ips"`
-	Users     policy.Grant  `json:"users"`
-	Keys      []sshkeys.Key `json:"keys"`
-	FirstSeen time.Time     `json:"first_seen"`
-	Refreshed time.Time     `json:"refreshed"` // last exchange from the node
-	Rechecked time.Time     `json:"rechecked"` // last WhoIs re-check
-	Expires   time.Time     `json:"expires"`
-	Problems  []string      `json:"problems,omitempty"`
+	Presented []PresentedKey `json:"presented,omitempty"`
+	OwnerID   int64          `json:"owner_id,omitempty"`
+	Account   string         `json:"account"`
+	StableID  string         `json:"stable_id"`
+	Name      string         `json:"name"`
+	UserLogin string         `json:"user_login,omitempty"`
+	IPs       []netip.Addr   `json:"ips"`
+	Users     policy.Grant   `json:"users"`
+	Keys      []sshkeys.Key  `json:"keys"`
+	FirstSeen time.Time      `json:"first_seen"`
+	Refreshed time.Time      `json:"refreshed"` // last exchange from the node
+	Rechecked time.Time      `json:"rechecked"` // last WhoIs re-check
+	Expires   time.Time      `json:"expires"`
+	Problems  []string       `json:"problems,omitempty"`
 }
 
 // Grants is the server state file.
 type Grants struct {
+	// Local holds this agent's own imports for incoming SSH on this machine.
+	Local     *NodeGrant            `json:"local,omitempty"`
 	Schema    int                   `json:"schema"`
 	Heartbeat time.Time             `json:"heartbeat"`
 	Shadow    bool                  `json:"shadow,omitempty"`
@@ -167,9 +170,21 @@ func readJSON(path string, v any, maxSchema int) error {
 	return nil
 }
 
+// Count includes the local account grant for imported keys.
+func (g *Grants) Count() int {
+	n := len(g.Nodes)
+	if g.Local != nil {
+		n++
+	}
+	return n
+}
+
 // SortedNodes returns grants ordered by name.
 func (g *Grants) SortedNodes() []*NodeGrant {
-	out := make([]*NodeGrant, 0, len(g.Nodes))
+	out := make([]*NodeGrant, 0, g.Count())
+	if g.Local != nil {
+		out = append(out, g.Local)
+	}
 	for _, n := range g.Nodes {
 		out = append(out, n)
 	}

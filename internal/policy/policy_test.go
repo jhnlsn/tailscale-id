@@ -160,3 +160,27 @@ func FuzzEvaluate(f *testing.F) {
 		}
 	})
 }
+
+// Permuting a policy or duplicating a matching entry cannot change access.
+func TestPolicyOrderAndDuplicates(t *testing.T) {
+	a := `{"users":["ops","deploy"],"options":["no-pty"]}`
+	b := `{"users":["deploy"],"options":["command=\"backup\""]}`
+	c := `{"users":["deploy"],"options":["command=\"restore\""]}`
+	for _, entries := range [][]string{{a, b}, {b, a, b}, {a, b, c}, {c, b, a, c}} {
+		g, problems := Evaluate(raws(entries...))
+		want := Grant{"ops": {"no-pty"}}
+		if slices.Contains(entries, c) {
+			if len(problems) != 1 || !strings.Contains(problems[0].String(), "forced command") {
+				t.Fatalf("missing conflict: %v", problems)
+			}
+		} else {
+			want["deploy"] = []string{`command="backup"`, "no-pty"}
+			if len(problems) != 0 {
+				t.Fatalf("unexpected conflict: %v", problems)
+			}
+		}
+		if !g.Equal(want) || !slices.IsSorted(g.Users()) || len(g.Users()) != len(want) {
+			t.Errorf("entries %v: grant %v, want %v", entries, g, want)
+		}
+	}
+}
