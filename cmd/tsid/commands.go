@@ -187,11 +187,15 @@ func cmdStatus(ctx context.Context, args []string) error {
 			"state_dir": cfg.StateDir, "grants": grants, "hosts": hosts,
 		})
 	}
+	return printStatus(ctx, cfg, path, grants, hosts, tailnet.NewLocal(cfg.Socket))
+}
+
+func printStatus(ctx context.Context, cfg *config.Config, path string, grants *store.Grants, hosts *store.Hosts, tn tailnet.Client) error {
 	now := time.Now()
 	fmt.Printf("%s\nlogin:      %s%s\nconfig:     %s\nstate:      %s\ncapability: %s\ntargets:    %s\n",
 		version.String(), orDash(cfg.LocalUser), map[bool]string{true: " (shadow mode)"}[cfg.Shadow], path, cfg.StateDir,
 		cfg.Capability, strings.Join(cfg.Targets, ", "))
-	if st, err := tailnet.NewLocal(cfg.Socket).Status(ctx); err == nil {
+	if st, err := tn.Status(ctx); err == nil {
 		fmt.Printf("tailscale:  %s as %s\n", st.BackendState, st.Self.ShortName)
 	} else {
 		fmt.Printf("tailscale:  unreachable (%v)\n", err)
@@ -398,11 +402,11 @@ func cmdDoctor(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return runDoctor(ctx, cfg, *asJSON, os.Stdout)
+	return runDoctor(ctx, cfg, tailnet.NewLocal(cfg.Socket), *asJSON, os.Stdout)
 }
 
-func runDoctor(ctx context.Context, cfg *config.Config, asJSON bool, w io.Writer) error {
-	checks := doctor.Run(ctx, doctor.Options{Cfg: cfg, TN: tailnet.NewLocal(cfg.Socket), Env: sys.Real(false, nil)})
+func runDoctor(ctx context.Context, cfg *config.Config, tn tailnet.Client, asJSON bool, w io.Writer) error {
+	checks := doctor.Run(ctx, doctor.Options{Cfg: cfg, TN: tn, Env: sys.Real(false, nil)})
 	if asJSON {
 		return json.NewEncoder(w).Encode(checks)
 	}
@@ -508,7 +512,7 @@ func cmdInstall(ctx context.Context, args []string) error {
 	}
 	// Give the agent a moment to finish its first round of exchanges.
 	time.Sleep(2 * time.Second)
-	derr := runDoctor(ctx, cfg, false, os.Stdout)
+	derr := runDoctor(ctx, cfg, tailnet.NewLocal(cfg.Socket), false, os.Stdout)
 	fmt.Println()
 	if cfg.Shadow {
 		fmt.Println("Shadow mode: use tsid list to preview grants, then re-run without --shadow.")
@@ -545,10 +549,13 @@ func cmdUpgrade(ctx context.Context, args []string) error {
 }
 
 func cmdDebug(ctx context.Context, args []string) error {
+	return runDebug(ctx, args, tailnet.NewLocal(os.Getenv("TSID_SOCKET")))
+}
+
+func runDebug(ctx context.Context, args []string, tn tailnet.Client) error {
 	if len(args) == 0 {
 		return errors.New("usage: tsid debug status | whois <addr> [capability] | watch")
 	}
-	tn := tailnet.NewLocal(os.Getenv("TSID_SOCKET"))
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	switch args[0] {

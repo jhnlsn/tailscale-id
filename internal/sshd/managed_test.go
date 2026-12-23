@@ -165,3 +165,105 @@ func TestOnlyOneWriter(t *testing.T) {
 		t.Fatal("concurrent agent")
 	}
 }
+
+func TestCheckFileIsReadOnly(t *testing.T) {
+	home := t.TempDir()
+	if err := Prepare(home); err != nil {
+		t.Fatal(err)
+	}
+	const name = "authorized_keys"
+	path := filepath.Join(home, ".ssh", name)
+	if err := CheckFile(home, name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("preflight created a missing file")
+	}
+	for _, tc := range []struct {
+		body  string
+		valid bool
+	}{
+		{"manual\n# BEGIN tsid\nkey\n# END tsid\n", true},
+		{"manual\n# BEGIN tsid\nkey", false},
+		{"# END tsid\nmanual\n", false},
+	} {
+		if err := os.WriteFile(path, []byte(tc.body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckFile(home, name); (err == nil) != tc.valid {
+			t.Errorf("CheckFile(%q) = %v", tc.body, err)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != tc.body {
+			t.Fatalf("preflight modified %q: %q, %v", tc.body, got, err)
+		}
+	}
+}
+
+func TestUnsafeSSHDirectory(t *testing.T) {
+	if err := Prepare("relative"); err == nil {
+		t.Fatal("accepted relative home")
+	}
+	for _, part := range []string{".ssh", ".ssh/tsid"} {
+		home := t.TempDir()
+		path := filepath.Join(home, part)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		target := t.TempDir()
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+		if err := Prepare(home); err == nil {
+			t.Fatalf("followed symlink %s", path)
+		}
+		if files, err := os.ReadDir(target); err != nil || len(files) > 0 {
+			t.Fatalf("symlink target: %v, %v", files, err)
+		}
+	}
+	home := t.TempDir()
+	if err := Prepare(home); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(home, ".ssh", "tsid"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Prepare(home); err == nil {
+		t.Fatal("accepted a public identity directory")
+	}
+}
+
+// Inserting or replacing a block must preserve every byte outside it.
+// Manual text may have any encoding, line endings or final newline.
+func FuzzManagedBlock(f *testing.F) {
+	f.Add("", "")
+	f.Add("# personal\r\n\n", "key without final newline")
+	f.Add("Host example\n", "\tPort 22\n")
+	f.Fuzz(func(t *testing.T, prefix, suffix string) {
+		for _, s := range []string{prefix, suffix} {
+			if strings.Contains(s, sys.BeginMarker) || strings.Contains(s, sys.EndMarker) {
+				return // Ambiguous markers are tested in TestUnsafeSSHFile.
+			}
+		}
+		if prefix != "" && !strings.HasSuffix(prefix, "\n") {
+			prefix += "\n"
+		}
+		const oldBlock = "# BEGIN tsid\nold\n# END tsid\n"
+		const newBlock = "# BEGIN tsid\nreplacement\n# END tsid\n"
+		original := prefix + oldBlock + suffix
+		for range 2 {
+			got, err := managedBlock(original, "replacement\n")
+			if err != nil || got != prefix+newBlock+suffix {
+				t.Fatalf("replace: %q, %v", got, err)
+			}
+			original = got
+		}
+		manual, err := managedBlock(original, "")
+		if err != nil || manual != prefix+suffix {
+			t.Fatalf("remove: %q, %v", manual, err)
+		}
+		got, err := managedBlock(manual, "replacement")
+		if err != nil || got != newBlock+manual {
+			t.Fatalf("prepend: %q, %v", got, err)
+		}
+	})
+}

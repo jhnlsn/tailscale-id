@@ -54,15 +54,19 @@ func usage(w io.Writer) {
 }
 
 func main() {
-	if len(os.Args) < 2 {
+	os.Exit(runCLI(os.Args[1:]))
+}
+
+func runCLI(argv []string) int {
+	if len(argv) == 0 {
 		usage(os.Stderr)
-		os.Exit(2)
+		return 2
 	}
-	name, args := os.Args[1], os.Args[2:]
+	name, args := argv[0], argv[1:]
 	switch name {
 	case "-h", "--help", "help":
 		usage(os.Stdout)
-		return
+		return 0
 	case "-v", "--version":
 		name = "version"
 	}
@@ -72,21 +76,21 @@ func main() {
 		if c.name == name {
 			if err := c.run(ctx, args); err != nil {
 				if errors.Is(err, flag.ErrHelp) {
-					os.Exit(0)
+					return 0
 				}
 				var ee exitError
 				if errors.As(err, &ee) {
-					os.Exit(int(ee))
+					return int(ee)
 				}
 				fmt.Fprintf(os.Stderr, "tsid %s: %v\n", name, err)
-				os.Exit(1)
+				return 1
 			}
-			return
+			return 0
 		}
 	}
 	fmt.Fprintf(os.Stderr, "tsid: unknown command %q\n\n", name)
 	usage(os.Stderr)
-	os.Exit(2)
+	return 2
 }
 
 // exitError ends the process with a status but no message.

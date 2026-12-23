@@ -3,12 +3,14 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestDefaults(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", "")
 	s := Default(RoleServer, "/home/x")
 	if s.StateDir != SystemStateDir || len(s.LoginKeys) != 0 || s.Port != 7843 {
 		t.Fatalf("server defaults %+v", s)
@@ -90,5 +92,86 @@ func TestSystemPaths(t *testing.T) {
 	}
 	if p := systemPaths("linux"); p.state != "/var/lib/tsid" {
 		t.Fatalf("linux %+v", p)
+	}
+}
+
+func TestUserPaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	if UserConfigPath(home) != home+"/.config/tsid/config.toml" || UserBinary(home) != home+"/.local/bin/tsid" {
+		t.Fatal("unexpected default paths")
+	}
+	if UserStateDir("") != "" {
+		t.Fatal("state path without a home")
+	}
+	for _, override := range []bool{false, true} {
+		want := home + "/.local/state/tsid"
+		if override {
+			t.Setenv("XDG_CONFIG_HOME", home+"/config")
+			t.Setenv("XDG_STATE_HOME", home+"/state")
+			if UserConfigPath(home) != home+"/config/tsid/config.toml" {
+				t.Fatal("ignored XDG_CONFIG_HOME")
+			}
+			want = home + "/state/tsid"
+		}
+		if runtime.GOOS == "darwin" {
+			want = home + "/Library/Application Support/tsid/state"
+		}
+		if got := UserStateDir(home); got != want {
+			t.Fatalf("state path %q, want %q", got, want)
+		}
+	}
+}
+
+func TestPeerConfig(t *testing.T) {
+	const settings = `local_user = "ops"
+policy_only = true
+targets = ["autogroup:self", "tag:server"]
+capability = "test.example/ssh"
+port = 65535
+state_dir = "~/state"
+extra_source_addrs = ["::1", "127.0.0.0/8"]
+socks5 = "[::1]:1055"
+grant_ttl = "1m"
+refresh_interval = "10s"
+recheck_interval = "1s"
+heartbeat_max_age = "1m"
+[metrics]
+port = 9000
+[hooks]
+webhook = "https://test.invalid"
+`
+	c, err := Decode([]byte(settings), "config.toml", RoleClient, "/home/ops")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Role != Peer || !c.PolicyOnly || !c.ProveKeys || c.StateDir != "/home/ops/state" ||
+		c.GrantTTL.Duration != time.Minute || c.Port != 65535 || c.Metrics.Port != 9000 || c.Hooks.Webhook != "https://test.invalid" {
+		t.Fatalf("unexpected peer config: %+v", c)
+	}
+	for _, tc := range []struct{ settings, reason string }{
+		{"", "local_user is required"},
+		{`local_user = "root"`, "non-root"},
+		{`local_user = "tsid"`, "non-root"},
+		{`local_user = "has space"`, "non-root"},
+		{"role = 'client'\nlocal_user = 'ops'", "local_user"},
+		{"role = 'server'\npolicy_only = true", "policy_only"},
+		{`home = "/tmp"`, "unknown settings"},
+		{`local_user = [`, "config.toml"},
+		{`capability = "ssh"`, "capability"},
+		{`state_dir = ""`, "state_dir"},
+		{`grant_ttl = "59s"`, "at least 1m"},
+		{`refresh_interval = "9s"`, "refresh_interval"},
+		{`refresh_interval = "24h"`, "shorter than grant_ttl"},
+		{`recheck_interval = "999ms"`, "recheck_interval"},
+		{`heartbeat_max_age = "59s"`, "heartbeat_max_age"},
+		{`extra_source_addrs = ["::/0"]`, "any source"},
+		{`metrics.port = 65536`, "metrics.port"},
+	} {
+		_, err := Decode([]byte(tc.settings), "config.toml", Peer, "/home/ops")
+		if err == nil || !strings.Contains(err.Error(), tc.reason) {
+			t.Errorf("%q: got %v, want %q", tc.settings, err, tc.reason)
+		}
 	}
 }
