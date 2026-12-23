@@ -522,7 +522,7 @@ func FuzzDecodeRequest(f *testing.F) {
 	f.Add([]byte(`{}`))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		req, err := DecodeRequest(bytes.NewReader(b))
-		if err == nil && (req.NodeID == "" || len(req.NodeID) > 128) {
+		if err == nil && (len(b) > MaxRequestBytes || req.NodeID == "" || len(req.NodeID) > 128) {
 			t.Fatal("invalid request accepted")
 		}
 	})
@@ -531,7 +531,10 @@ func FuzzDecodeRequest(f *testing.F) {
 func FuzzDecodeResponse(f *testing.F) {
 	f.Add([]byte(`{"proto":1,"node_id":"n1","host_keys":["ssh-ed25519 AAAA"]}`))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		DecodeResponse(bytes.NewReader(b))
+		resp, err := DecodeResponse(bytes.NewReader(b))
+		if err == nil && (len(b) > MaxResponseBytes || resp.NodeID == "") {
+			t.Fatal("invalid response accepted")
+		}
 	})
 }
 
