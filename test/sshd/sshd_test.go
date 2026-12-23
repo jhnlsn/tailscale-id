@@ -94,7 +94,7 @@ func (e *env) writeGrants(heartbeat time.Time, ips []netip.Addr, opts []string) 
 	g := &store.Grants{Schema: 1, Heartbeat: heartbeat, Nodes: map[string]*store.NodeGrant{
 		"nLAPTOP": {StableID: "nLAPTOP", Account: e.user, Name: "laptop", IPs: ips,
 			Users: policy.Grant{e.user: opts}, Keys: []sshkeys.Key{e.clientPub},
-			Expires: time.Now().Add(time.Hour)},
+			Rechecked: heartbeat, Expires: time.Now().Add(time.Hour)},
 	}}
 	if err := store.WriteJSON(filepath.Join(e.dir, store.GrantsFile), g, 0o600); err != nil {
 		e.t.Fatal(err)

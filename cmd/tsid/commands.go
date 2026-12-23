@@ -8,9 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"runtime"
@@ -175,7 +173,9 @@ func cmdStatus(ctx context.Context, args []string) error {
 	}
 	var grants *store.Grants
 	if cfg.Role != config.RoleClient {
-		grants, _ = store.LoadGrants(filepath.Join(cfg.StateDir, store.GrantsFile))
+		if grants, err = store.LoadGrants(filepath.Join(cfg.StateDir, store.GrantsFile)); err != nil {
+			return err
+		}
 	}
 	hosts, err := store.LoadHosts(filepath.Join(cfg.StateDir, store.HostsFile))
 	if err != nil {
@@ -541,68 +541,7 @@ func cmdUninstall(ctx context.Context, args []string) error {
 }
 
 func cmdUpgrade(ctx context.Context, args []string) error {
-	if _, err := loginAccount(); err != nil {
-		return err
-	}
-	fs := newFlags("upgrade", "[--version vX.Y.Z]")
-	ver := fs.String("version", "", "release to install (default: latest)")
-	cfgPath := fs.String("config", "", "config file")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	cfg, _, err := resolveConfig(*cfgPath)
-	if err != nil {
-		return err
-	}
-	base := os.Getenv("TSID_BASE_URL")
-	url := "https://github.com/jhnlsn/tailscale-id/releases/latest/download/install.sh"
-	switch {
-	case base != "":
-		url = strings.TrimRight(base, "/") + "/install.sh"
-	case *ver != "":
-		url = "https://github.com/jhnlsn/tailscale-id/releases/download/" + *ver + "/install.sh"
-	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("downloading %s: %s", url, res.Status)
-	}
-	f, err := os.CreateTemp("", "tsid-install-*.sh")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err := io.Copy(f, io.LimitReader(res.Body, 1<<20)); err != nil {
-		return err
-	}
-	f.Close()
-	argv := []string{f.Name()}
-	// Never hand control to a legacy system installer, even when a
-	// version was pinned or the latest release is still the system build.
-	script, err := os.ReadFile(f.Name())
-	if err != nil {
-		return err
-	}
-	if !strings.Contains(string(script), "# tsid-user-install-v1") {
-		return errors.New("release does not support user-only installation")
-	}
-	if cfg.PolicyOnly {
-		argv = append(argv, "--policy")
-	}
-	if cfg.Shadow {
-		argv = append(argv, "--shadow")
-	}
-	cmd := exec.CommandContext(ctx, "sh", argv...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	cmd.Env = os.Environ()
-	if *ver != "" {
-		cmd.Env = append(cmd.Env, "TSID_VERSION="+*ver)
-	}
-	return cmd.Run()
+	return newUpgrader().run(ctx, args)
 }
 
 func cmdDebug(ctx context.Context, args []string) error {

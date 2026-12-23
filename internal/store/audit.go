@@ -2,7 +2,9 @@ package store
 
 import (
 	"encoding/json"
+	"io"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -41,14 +43,19 @@ type Evidence struct {
 	CapValues  []string `json:"cap_values,omitempty"`
 }
 
+// MaxLogBytes is the size at which a log is moved to a single ".1" file, so
+// each log takes at most about twice this much space.
+const MaxLogBytes = 10 << 20
+
 // Audit appends records to a JSON-lines file. A nil *Audit discards.
 type Audit struct {
 	mu   sync.Mutex
 	path string
+	max  int64
 }
 
 // NewAudit returns an audit log writing to path.
-func NewAudit(path string) *Audit { return &Audit{path: path} }
+func NewAudit(path string) *Audit { return &Audit{path: path, max: MaxLogBytes} }
 
 // Write appends one record. Errors are returned but callers typically only
 // log them: auditing must not block access decisions.
@@ -65,6 +72,11 @@ func (a *Audit) Write(r AuditRecord) error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if fi, err := os.Stat(a.path); err == nil && fi.Size()+int64(len(line)) >= a.max {
+		if err := os.Rename(a.path, a.path+".1"); err != nil {
+			return err
+		}
+	}
 	f, err := os.OpenFile(a.path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o640)
 	if err != nil {
 		return err
@@ -72,6 +84,42 @@ func (a *Audit) Write(r AuditRecord) error {
 	defer f.Close()
 	_, err = f.Write(append(line, '\n'))
 	return err
+}
+
+// TrimLog empties f, which must be open for appending at path, once it reaches
+// max bytes, keeping its contents in path+".1". It is for a file that another
+// process opened for us, as launchd does, where renaming would not help. It
+// does nothing if f is some other file.
+func TrimLog(f *os.File, path string, max int64) error {
+	open, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	named, err := os.Lstat(path)
+	if err != nil || !named.Mode().IsRegular() || !os.SameFile(open, named) || open.Size() < max {
+		return nil
+	}
+	src, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tsid-log-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = io.Copy(tmp, src)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), path+".1"); err != nil {
+		return err
+	}
+	return f.Truncate(0)
 }
 
 // Path returns the audit file location.

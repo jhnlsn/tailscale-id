@@ -1,6 +1,7 @@
 package sshd
 
 import (
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,7 +45,7 @@ func TestManagedKeys(t *testing.T) {
 			t.Fatal(fi, err)
 		}
 	}
-	for _, which := range []string{"other login", "shadow", "expired", "stale", "revoked", "uninstall"} {
+	for _, which := range []string{"other login", "shadow", "expired", "stale", "unverified", "revoked", "uninstall"} {
 		g = grants(now)
 		syncKeys("deploy")
 		login := "deploy"
@@ -57,6 +58,8 @@ func TestManagedKeys(t *testing.T) {
 			g.Nodes["nB"].Expires = now.Add(-time.Second)
 		case "stale":
 			g.Heartbeat = now.Add(-time.Hour)
+		case "unverified":
+			g.Nodes["nB"].Rechecked = now.Add(-11 * time.Minute)
 		case "revoked":
 			delete(g.Nodes, "nB")
 		case "uninstall":
@@ -67,6 +70,46 @@ func TestManagedKeys(t *testing.T) {
 		}
 	}
 }
+
+// writeZone stores a time zone with a fixed UTC offset, in TZif format.
+func writeZone(t *testing.T, path string, offset time.Duration) {
+	t.Helper()
+	b := append([]byte("TZif"), make([]byte, 16)...)
+	for _, n := range []uint32{0, 0, 0, 0, 1, 4} { // one zone, a 4-byte name
+		b = binary.BigEndian.AppendUint32(b, n)
+	}
+	b = binary.BigEndian.AppendUint32(b, uint32(int32(offset/time.Second)))
+	b = append(b, 0, 0, 'T', 'S', 'T', 0)
+	if err := os.WriteFile(path, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sshd reads expiry-time in the machine's current zone. A laptop can change
+// zone while the agent runs, so each write must use the zone of that moment.
+func TestExpiryFollowsTimeZoneChange(t *testing.T) {
+	old := localtimePath
+	t.Cleanup(func() { localtimePath = old })
+	localtimePath = filepath.Join(t.TempDir(), "localtime")
+
+	home, now := t.TempDir(), time.Now()
+	for _, hours := range []int{-6, -4, 9} {
+		offset := time.Duration(hours) * time.Hour
+		writeZone(t, localtimePath, offset)
+		if err := Sync(home, "deploy", grants(now), 10*time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(filepath.Join(home, ".ssh", "authorized_keys"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := now.UTC().Add(10*time.Minute + offset).Format("20060102150405")
+		if !strings.Contains(string(got), `expiry-time="`+want+`"`) {
+			t.Fatalf("UTC%+d: want expiry %s in\n%s", hours, want, got)
+		}
+	}
+}
+
 func TestUnsafeSSHFile(t *testing.T) {
 	for _, which := range []string{"symlink", "hardlink", "writable", "duplicate", "unmatched", "incomplete"} {
 		t.Run(which, func(t *testing.T) {

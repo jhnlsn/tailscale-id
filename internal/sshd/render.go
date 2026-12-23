@@ -14,7 +14,8 @@ import (
 // AuthorizedKeys writes one authorized_keys line per key granted to user.
 // It returns the number of lines written. If the state's heartbeat is older
 // than maxAge it writes nothing and returns an error describing why, so
-// sshd falls back to static keys only (fail closed).
+// sshd falls back to static keys only (fail closed). A grant whose node was
+// last verified longer than maxAge ago is left out for the same reason.
 //
 // extraSources are added to every from= restriction (see
 // config.ExtraSourceAddrs).
@@ -35,15 +36,21 @@ func render(w io.Writer, g *store.Grants, user string, now time.Time, maxAge tim
 		if !ng.Expires.IsZero() && now.After(ng.Expires) {
 			continue
 		}
+		// A heartbeat only shows that the agent is alive. Count from the last
+		// time this node was verified, so a grant that can't be checked lapses.
+		until := g.Heartbeat
+		if ng.Rechecked.Before(until) {
+			until = ng.Rechecked
+		}
+		until = until.Add(maxAge)
+		if !ng.Expires.IsZero() && ng.Expires.Before(until) {
+			until = ng.Expires
+		}
+		if !until.After(now) {
+			continue
+		}
 		prefix := Options(ng.IPs, opts, extraSources...)
 		if expire {
-			until := g.Heartbeat.Add(maxAge)
-			if !ng.Expires.IsZero() && ng.Expires.Before(until) {
-				until = ng.Expires
-			}
-			if !until.After(now) {
-				continue
-			}
 			// Older OpenSSH releases only understand system-local timestamps.
 			prefix += fmt.Sprintf(",expiry-time=\"%s\"", until.In(systemZone()).Format("20060102150405"))
 		}

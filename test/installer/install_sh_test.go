@@ -186,6 +186,49 @@ func TestInstallScript(t *testing.T) {
 				})
 			}
 
+			signed := []struct {
+				name, want string
+				local      bool // TSID_BASE_URL is file://
+				cosign     string
+				bundle     bool
+				installs   bool
+			}{
+				{"valid signature", "cosign signature OK", false, "exit 0", true, true},
+				{"invalid signature", "signature verification of checksums.txt failed", false, "exit 1", true, false},
+				{"missing signature", "refusing to install an unverified release", false, "exit 0", false, false},
+				{"no cosign", "cosign is not installed", false, "", false, true},
+				{"local signed files", "cosign signature OK", true, "exit 0", true, true},
+				{"local files with a bad signature", "signature verification of checksums.txt failed", true, "exit 1", true, false},
+				{"local unsigned build", "no signature", true, "exit 0", false, true},
+			}
+			for _, c := range signed {
+				t.Run(c.name, func(t *testing.T) {
+					s := newSandbox(t, shell)
+					// Serve https://release.test from the release directory.
+					s.stub("curl", `out=""
+while [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done
+case "$1" in https://release.test/*) ;; file://*) ;; *) exit 3 ;; esac
+cp "`+s.rel+`/${1##*/}" "$out" 2>/dev/null || exit 22`)
+					if c.cosign != "" {
+						s.stub("cosign", `echo "cosign $*" >>"$LOG"; `+c.cosign)
+					}
+					if c.bundle {
+						os.WriteFile(s.rel+"/checksums.txt.sigstore.json", []byte("{}"), 0o644)
+					}
+					base := "https://release.test"
+					if c.local {
+						base = "file://" + s.rel
+					}
+					out, err := s.run([]string{"TSID_BASE_URL=" + base})
+					if (err == nil) != c.installs || s.installed() != c.installs || !strings.Contains(out, c.want) {
+						t.Fatalf("err=%v installed=%v, want installed=%v and %q\n%s", err, s.installed(), c.installs, c.want, out)
+					}
+					if c.bundle && c.cosign != "" && !strings.Contains(s.calls(), "--certificate-identity https://github.com/jhnlsn/tailscale-id/.github/workflows/release.yml@refs/tags/v1.2.3 ") {
+						t.Fatalf("signature not tied to the exact release:\n%s", s.calls())
+					}
+				})
+			}
+
 			t.Run("dry run changes nothing", func(t *testing.T) {
 				s := newSandbox(t, shell)
 				out, err := s.run(nil, "--dry-run")

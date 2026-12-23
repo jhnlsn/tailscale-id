@@ -23,6 +23,8 @@ const (
 	GrantsFile = "state.json"
 	HostsFile  = "hosts.json"
 	AuditFile  = "audit.jsonl"
+	// AgentLogFile receives the agent's output where launchd runs it.
+	AgentLogFile = "agent.log"
 	// KnownHostsFile is a rendered known_hosts file for OpenSSH older than
 	// 8.5, which lacks KnownHostsCommand.
 	KnownHostsFile = "known_hosts"
@@ -113,7 +115,7 @@ type Hosts struct {
 // LoadGrants reads the grants file. A missing file yields empty state.
 func LoadGrants(path string) (*Grants, error) {
 	g := &Grants{Schema: GrantSchemaVersion, Nodes: map[string]*NodeGrant{}, Pending: map[string]*NodeGrant{}}
-	if err := readJSON(path, g); err != nil {
+	if err := readJSON(path, g, GrantSchemaVersion); err != nil {
 		return nil, err
 	}
 	if g.Nodes == nil {
@@ -128,7 +130,7 @@ func LoadGrants(path string) (*Grants, error) {
 // LoadHosts reads the hosts file. A missing file yields empty state.
 func LoadHosts(path string) (*Hosts, error) {
 	h := &Hosts{Schema: SchemaVersion, Hosts: map[string]*HostEntry{}, Receipts: map[string]*Receipt{}}
-	if err := readJSON(path, h); err != nil {
+	if err := readJSON(path, h, SchemaVersion); err != nil {
 		return nil, err
 	}
 	if h.Hosts == nil {
@@ -140,13 +142,24 @@ func LoadHosts(path string) (*Hosts, error) {
 	return h, nil
 }
 
-func readJSON(path string, v any) error {
+func readJSON(path string, v any, maxSchema int) error {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	// A newer writer may have changed field types. Check the schema before
+	// interpreting the rest of the file or replacing it on a heartbeat.
+	var header struct {
+		Schema int `json:"schema"`
+	}
+	if err := json.Unmarshal(data, &header); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if header.Schema > maxSchema {
+		return fmt.Errorf("upgrade tsid to read %s (schema %d is newer than supported version %d)", path, header.Schema, maxSchema)
 	}
 	if err := json.Unmarshal(data, v); err != nil {
 		return fmt.Errorf("%s: %w", path, err)

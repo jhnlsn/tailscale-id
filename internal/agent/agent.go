@@ -133,6 +133,11 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := os.MkdirAll(a.Cfg.StateDir, 0o700); err != nil {
 		return fmt.Errorf("state directory: %w", err)
 	}
+	// Load both caches before rechecking grants or publishing a heartbeat.
+	// Either file may be from a newer installation after a rollback.
+	if err := a.Client.Load(); err != nil {
+		return err
+	}
 	if a.Server != nil {
 		if err := a.Server.Load(); err != nil {
 			return err
@@ -153,9 +158,6 @@ func (a *Agent) Run(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := a.Client.Load(); err != nil {
-		return err
-	}
 	if err := a.Client.Heartbeat(); err != nil {
 		return fmt.Errorf("writing client state: %w", err)
 	}
@@ -173,7 +175,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	heartbeat := time.NewTicker(min(HeartbeatInterval, a.Cfg.HeartbeatMaxAge.Duration/3))
 	defer heartbeat.Stop()
-	recheck := time.NewTicker(a.Cfg.RecheckInterval.Duration)
+	// Published keys expire heartbeat_max_age after the last recheck.
+	recheck := time.NewTicker(min(a.Cfg.RecheckInterval.Duration, a.Cfg.HeartbeatMaxAge.Duration/3))
 	defer recheck.Stop()
 	syncT := time.NewTicker(tick)
 	defer syncT.Stop()
@@ -227,6 +230,10 @@ func (a *Agent) Run(ctx context.Context) error {
 }
 
 func (a *Agent) heartbeat() {
+	// launchd appends our output to this file and never rotates it.
+	if err := store.TrimLog(os.Stderr, filepath.Join(a.Cfg.StateDir, store.AgentLogFile), store.MaxLogBytes); err != nil {
+		a.Log.Warn("trimming agent log", "err", err)
+	}
 	if a.Server != nil {
 		if err := a.Server.Heartbeat(); err != nil {
 			a.Log.Error("server heartbeat", "err", err)

@@ -3,6 +3,7 @@ package store
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -56,6 +57,37 @@ func TestCorruptStateIsAnError(t *testing.T) {
 	os.WriteFile(p, []byte(`{"nodes":`), 0o600)
 	if _, err := LoadGrants(p); err == nil {
 		t.Fatal("corrupt state accepted")
+	}
+}
+
+func TestStateSchemaCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		file string
+		load func(string) error
+		max  int
+	}{
+		{GrantsFile, func(p string) error { _, err := LoadGrants(p); return err }, GrantSchemaVersion},
+		{HostsFile, func(p string) error { _, err := LoadHosts(p); return err }, SchemaVersion},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), tc.file)
+			for _, obj := range []map[string]any{{}, {"schema": 1}, {"schema": tc.max, "extra": true}} {
+				if err := WriteJSON(path, obj, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := tc.load(path); err != nil {
+					t.Fatalf("supported state %v: %v", obj, err)
+				}
+			}
+			// Even if the format changed, tell the user which file needs a newer reader.
+			next := map[string]any{"schema": tc.max + 1, "heartbeat": false}
+			if err := WriteJSON(path, next, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.load(path); err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "upgrade tsid") {
+				t.Fatalf("expected a schema upgrade error for %s, got %v", path, err)
+			}
+		})
 	}
 }
 
@@ -133,5 +165,65 @@ func TestAudit(t *testing.T) {
 	var nilAudit *Audit
 	if err := nilAudit.Write(AuditRecord{}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAuditSizeIsBounded(t *testing.T) {
+	p := filepath.Join(t.TempDir(), AuditFile)
+	a := NewAudit(p)
+	a.max = 2000
+	for i := range 200 {
+		if err := a.Write(AuditRecord{Event: EventRejected, Node: fmt.Sprintf("n%d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var last string
+	for _, name := range []string{p + ".1", p} {
+		data, err := os.ReadFile(name)
+		if err != nil || len(data) == 0 || len(data) > 2000 {
+			t.Fatalf("%s: %d bytes, %v", name, len(data), err)
+		}
+		for line := range strings.Lines(string(data)) {
+			var r AuditRecord
+			if err := json.Unmarshal([]byte(line), &r); err != nil {
+				t.Fatalf("torn record %q: %v", line, err)
+			}
+			last = r.Node
+		}
+	}
+	if last != "n199" {
+		t.Fatalf("newest record is %s", last)
+	}
+	if files, _ := os.ReadDir(filepath.Dir(p)); len(files) != 2 {
+		t.Fatalf("%d files, want 2", len(files))
+	}
+}
+
+func TestTrimLog(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, AgentLogFile)
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	read := func(p string) string { b, _ := os.ReadFile(p); return string(b) }
+
+	f.WriteString("small\n")
+	if err := TrimLog(f, p, 100); err != nil || read(p) != "small\n" {
+		t.Fatalf("trimmed early: %q %v", read(p), err)
+	}
+	long := strings.Repeat("x", 200) + "\n"
+	f.WriteString(long)
+	// Output sent anywhere else is not ours to touch.
+	if err := TrimLog(f, filepath.Join(dir, "other.log"), 100); err != nil || read(p) != "small\n"+long {
+		t.Fatalf("trimmed a file that isn't the agent log: %v", err)
+	}
+	if err := TrimLog(f, p, 100); err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString("after\n")
+	if read(p) != "after\n" || read(p+".1") != "small\n"+long {
+		t.Fatalf("log %q, previous %q", read(p), read(p+".1"))
 	}
 }

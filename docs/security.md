@@ -74,6 +74,9 @@ use separate device identities and narrow grants.
   networking uses 127.0.0.1 for local forwarding. All endpoints require
   a verified, unexpired peer through `WhoIs`. Discovery and key exchange
   share rate limits.
+- Discovery and key exchange refuse requests that come from a web page. A
+  browser has the same tailnet identity as its device, so agents must connect
+  by address, send JSON and carry no `Origin` header.
 - With `require_proof`, a node must also sign with the private key of each
   login key it publishes.
 
@@ -92,15 +95,24 @@ privileged helper or change sshd. A user who can write the account's
 
 The agent replaces only its marked section of `~/.ssh/authorized_keys`
 using an atomic rename. OpenSSH enforces `from=` and `expiry-time` on
-each managed key. The deadline is the earlier of grant expiry and the last
-heartbeat plus `heartbeat_max_age` (10 minutes by default). If a write
+each managed key. The deadline is `heartbeat_max_age` (10 minutes by
+default) after the last heartbeat or the last successful check of that
+device, whichever is older, and never later than grant expiry. If a write
 fails or the agent stops, the last successful entries may work until their
-deadlines. Expiry affects new connections. Keep the system clock and time
-zone accurate, as OpenSSH interprets these timestamps in local time.
+deadlines. Expiry affects new connections. OpenSSH interprets these
+timestamps in local time, so keep the system clock and time zone accurate.
+After a time zone change the agent rewrites them within a minute.
 
 The install script and the release host are the root of trust for `curl | sh`.
 Releases are signed with keyless cosign and carry build provenance; see
 [verifying a download](../README.md#verifying-a-download).
+
+`tsid upgrade` verifies the signed checksum list for the exact version before
+it runs the installer, and gives the installer those same verified files. This
+protects against changed release files, a compromised download host and an old
+release passed off as a new one. It does not protect against someone who can
+publish a release from this repository. Sigstore's trusted keys are fetched on
+each upgrade, starting from a root of trust built into tsid.
 
 ## Reporting
 

@@ -37,7 +37,7 @@ func init() {
 		{name: "known-hosts", summary: "Print known_hosts lines for a host (called by ssh)", run: cmdKnownHosts},
 		{name: "install", summary: "Install one peer for the invoking account", run: cmdInstall},
 		{name: "uninstall", summary: "Remove the user service, managed SSH entries and local state", run: cmdUninstall},
-		{name: "upgrade", summary: "Re-run the installer for the latest (or --version) release", run: cmdUpgrade},
+		{name: "upgrade", summary: "Upgrade within this major version or choose an explicit --version", run: cmdUpgrade},
 		{name: "version", summary: "Print the version", run: func(context.Context, []string) error { fmt.Println(version.String()); return nil }},
 		{name: "debug", summary: "Low-level LocalAPI probes: debug status|whois <addr>|watch", run: cmdDebug, hidden: true},
 	}
