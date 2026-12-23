@@ -78,7 +78,14 @@ attestations. The Homebrew cask is published only if the repository secret
 
 Recommended repository settings:
 
-- Protect `main` and require the `ci` checks.
+- Protect `main` and require pull requests. Keep the existing CI checks and
+  require `conventional-title` from GitHub Actions. Enable this requirement
+  after the workflow lands on `main` and has passed at least once. Edit the
+  [titles of open PRs](../CONTRIBUTING.md#pull-request-titles) to trigger
+  the check before making it mandatory.
+- Allow only squash merges. Under **Settings → General → Pull Requests**,
+  choose **Pull request title and description** for squash commits. Keep
+  the validated title when merging.
 - Protect `v*` tags.
 - Turn on immutable releases.
 - Turn on private vulnerability reporting.
