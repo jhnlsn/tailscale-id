@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/netip"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -181,9 +182,14 @@ func cmdStatus(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	presented, importErr := store.LoadPresented(cfg.StateDir)
 	if *asJSON {
+		if importErr != nil {
+			return importErr
+		}
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{
-			"version": version.Version, "local_user": cfg.LocalUser, "policy_only": cfg.PolicyOnly, "config": path, "shadow": cfg.Shadow,
+			"presented": presented,
+			"version":   version.Version, "local_user": cfg.LocalUser, "policy_only": cfg.PolicyOnly, "config": path, "shadow": cfg.Shadow,
 			"state_dir": cfg.StateDir, "grants": grants, "hosts": hosts,
 		})
 	}
@@ -198,7 +204,16 @@ func cmdStatus(ctx context.Context, args []string) error {
 	}
 	if grants != nil {
 		fmt.Printf("\ngrant heartbeat:  %s%s\ngrants held:      %d account grant(s)\n", ago(grants.Heartbeat, now),
-			staleNote(grants.Heartbeat, now, cfg.HeartbeatMaxAge.Duration), len(grants.Nodes))
+			staleNote(grants.Heartbeat, now, cfg.HeartbeatMaxAge.Duration), grants.Count())
+	}
+	if importErr != nil {
+		fmt.Printf("presented keys:   %v\n", importErr)
+	} else if len(presented) > 0 {
+		local := 0
+		if grants != nil && grants.Local != nil {
+			local = len(grants.Local.Presented)
+		}
+		fmt.Printf("presented keys:   %d imported, %d in local grants\n", len(presented), local)
 	}
 	fmt.Printf("\nhost heartbeat:   %s\nhost keys held:   %d peer(s)\n", ago(hosts.Heartbeat, now), len(hosts.Hosts))
 	if len(hosts.Agents) > 0 {
@@ -293,12 +308,16 @@ func cmdList(ctx context.Context, args []string) error {
 		fmt.Fprintln(tw, "NODE\tUSER\tOPTIONS\tKEY\tEXPIRES")
 		for _, n := range grants.SortedNodes() {
 			for _, u := range n.Users.Users() {
-				for _, k := range n.Keys {
-					opts := strings.Join(n.Users[u], ",")
+				for login := range n.Logins() {
+					node := login.Name
+					if login.SourceID != n.StableID {
+						node += " (via " + n.Name + ")"
+					}
+					opts := strings.Join(login.Options, ",")
 					if opts == "" {
 						opts = "-"
 					}
-					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\tin %s\n", n.Name, u, opts, k.Fingerprint(), n.Expires.Sub(now).Round(time.Minute))
+					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\tin %s\n", node, u, opts, login.Key.Fingerprint(), n.Expires.Sub(now).Round(time.Minute))
 				}
 			}
 		}
@@ -340,7 +359,8 @@ func cmdWhy(ctx context.Context, args []string) error {
 	now := time.Now()
 	found := 0
 	for _, n := range g.SortedNodes() {
-		for _, k := range n.Keys {
+		for login := range n.Logins() {
+			k := login.Key
 			fp := k.Fingerprint()
 			_, userMatch := n.Users[q]
 			if fp != q && !userMatch {
@@ -348,13 +368,16 @@ func cmdWhy(ctx context.Context, args []string) error {
 			}
 			found++
 			fmt.Printf("%s (%s)\n", fp, k.Type)
-			fmt.Printf("  from node:   %s (%s), owner %s\n", n.Name, n.StableID, orDash(n.UserLogin))
-			fmt.Printf("  from IPs:    %s\n", joinAddrs(n))
+			fmt.Printf("  from node:   %s (%s), owner %s\n", login.Name, login.SourceID, orDash(n.UserLogin))
+			if login.SourceID != n.StableID {
+				fmt.Printf("  presented by: %s (%s)\n", n.Name, n.StableID)
+			}
+			fmt.Printf("  from IPs:    %s\n", joinAddrs(login.IPs))
 			for _, u := range n.Users.Users() {
 				if userMatch && u != q {
 					continue
 				}
-				opts := strings.Join(n.Users[u], ",")
+				opts := strings.Join(login.Options, ",")
 				if opts == "" {
 					opts = "no options"
 				}
@@ -365,7 +388,7 @@ func cmdWhy(ctx context.Context, args []string) error {
 			} else {
 				fmt.Printf("  because:     the node holds capability %s in the tailnet policy file\n", cfg.Capability)
 			}
-			fmt.Printf("  first seen:  %s\n  refreshed:   %s by the node's own exchange\n  re-checked:  %s against tailscaled\n  expires:     %s (in %s) unless refreshed\n",
+			fmt.Printf("  first seen:  %s\n  refreshed:   %s\n  re-checked:  %s against tailscaled\n  expires:     %s (in %s) unless refreshed\n",
 				n.FirstSeen.Local().Format(time.RFC3339), ago(n.Refreshed, now), ago(n.Rechecked, now),
 				n.Expires.Local().Format(time.RFC3339), n.Expires.Sub(now).Round(time.Minute))
 			for _, p := range n.Problems {
@@ -622,9 +645,9 @@ func orDash(s string) string {
 	return s
 }
 
-func joinAddrs(n *store.NodeGrant) string {
+func joinAddrs(ips []netip.Addr) string {
 	var s []string
-	for _, ip := range n.IPs {
+	for _, ip := range ips {
 		s = append(s, ip.String())
 	}
 	return strings.Join(s, ", ")

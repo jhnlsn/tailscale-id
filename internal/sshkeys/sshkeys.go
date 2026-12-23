@@ -160,3 +160,10 @@ func ReadFiles(paths []string) ([]Key, []error) {
 	sort.Slice(keys, func(i, j int) bool { return keys[i].String() < keys[j].String() })
 	return keys, errs
 }
+
+// DeviceKey is a public key and its intended SSH source. Neither an
+// address nor a destination login can be supplied by the presenter.
+type DeviceKey struct {
+	SourceID string `json:"source_id"`
+	Key      string `json:"key"`
+}
