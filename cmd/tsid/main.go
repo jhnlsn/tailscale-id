@@ -28,6 +28,7 @@ var commands []command
 func init() {
 	commands = []command{
 		{name: "agent", summary: "Run the agent (started by the service manager)", run: cmdAgent},
+		{name: "present", summary: "Manage incoming SSH keys for another Tailscale device (add, list, remove)", run: cmdPresent},
 		{name: "rotate", summary: "Replace the dedicated SSH key pair", run: cmdRotate},
 		{name: "status", summary: "Show local login, heartbeat, peers and receipts", run: cmdStatus},
 		{name: "list", summary: "List incoming grants and trusted host keys", run: cmdList},

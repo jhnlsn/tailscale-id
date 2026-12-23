@@ -37,11 +37,11 @@ controls which keys can authenticate to the account.
 | `recheck_interval` | `5s` | How often a server re-checks its grants against `tailscaled`. |
 | `heartbeat_max_age` | `10m` | Limit how long managed entries remain valid after the last heartbeat or successful check of the device. |
 | `shadow` | `false` | Collect grants and remove any managed incoming keys. |
-| `require_proof` | `false` | Also require proof of key ownership in policy mode. |
+| `require_proof` | `false` | Require proof of each login key in policy mode and disable incoming presented keys in either mode. |
 | `prove_keys` | true | Sign each key, using `ssh-agent` or an unencrypted private key beside the `.pub` file. |
 | `listen` | every tailnet IP | Restricts binding to this node’s active Tailscale IPs. An optional port must match `port`. Wildcards, hostnames, LAN addresses and other nodes’ IPs disable the listener. Userspace networking permits only `127.0.0.1` for local forwarding. |
 | `socks5` | | SOCKS5 proxy used to reach peers (userspace `tailscaled`). |
-| `extra_source_addrs` | | Extra addresses in each key's `from=` list. |
+| `extra_source_addrs` | | Extra addresses for direct login keys only. [Presented keys](operations.md#managing-presented-keys) always use the selected device’s tailnet addresses. |
 | `socket` | platform default | `tailscaled` LocalAPI socket. |
 | `state_dir` | see above | State directory. |
 | `metrics.port` | `0` (off) | Prometheus endpoint for verified, unexpired Tailscale peers. |

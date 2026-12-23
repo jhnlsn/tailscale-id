@@ -31,6 +31,8 @@ type Client struct {
 	Targets       []string
 	// LoginKeys returns the keys to publish.
 	LoginKeys func() []sshkeys.Key
+	// Presented returns the local public keys imported for other devices.
+	Presented func(*tailnet.Status) []sshkeys.DeviceKey
 	// Signer, if set, proves possession of each published key.
 	Signer proof.Signer
 	// StateDir holds hosts.json and the managed known_hosts file.
@@ -175,13 +177,14 @@ func (c *Client) Heartbeat() error {
 	return c.persistLocked()
 }
 
-func hashKeys(keys []sshkeys.Key) string {
-	var b bytes.Buffer
-	for _, k := range keys {
-		b.WriteString(k.String())
-		b.WriteByte('\n')
-	}
-	return b.String()
+type publication struct {
+	login     []sshkeys.Key
+	presented []sshkeys.DeviceKey
+}
+
+func (p publication) fingerprint() string {
+	data, _ := json.Marshal([]any{p.login, p.presented})
+	return string(data)
 }
 
 // Sync exchanges with every target peer that needs it: new peers, peers
@@ -199,15 +202,23 @@ func (c *Client) Sync(ctx context.Context, force bool) error {
 		c.mu.Unlock()
 		return fmt.Errorf("tailscale is not running (state %s)", st.BackendState)
 	}
-	var keys []sshkeys.Key
+	var keys publication
 	if c.LoginKeys != nil {
-		keys = c.LoginKeys()
+		keys.login = c.LoginKeys()
+	}
+	if c.Presented != nil {
+		keys.presented = c.Presented(st)
 	}
 	now := c.now()
 
 	c.mu.Lock()
 	c.ensure()
-	if h := hashKeys(keys); h != c.keysHash {
+	if h := keys.fingerprint(); h != c.keysHash {
+		// Offline and backed-off peers must also get the replacement set
+		// on their next attempt, even if the refresh interval hasn't elapsed.
+		for _, ps := range c.peers {
+			ps.lastOK = time.Time{}
+		}
 		force = true
 		c.keysHash = h
 	}
@@ -220,9 +231,18 @@ func (c *Client) Sync(ctx context.Context, force bool) error {
 			ps.failures, ps.nextTry = 0, time.Time{}
 		}
 	}
+	// An explicitly selected incoming-only source (e.g. an iPad) does
+	// not need to serve tsid or receive this node's login keys.
+	sources := make(map[string]bool)
+	for _, k := range keys.presented {
+		sources[k.SourceID] = true
+	}
 	var due []tailnet.Node
 	present := map[string]bool{}
 	for _, p := range st.Peers {
+		if sources[p.StableID] {
+			continue
+		}
 		personal := st.Self.SameOwner(p) && slices.Contains(c.Targets, "autogroup:self")
 		present[p.StableID] = !p.Expired && (personal || p.HasAnyTag(c.Targets))
 		if !present[p.StableID] || !p.Online || len(p.IPs) == 0 {
@@ -330,7 +350,7 @@ func backoff(failures int) time.Duration {
 
 // exchangeWith runs one exchange and records the result. It reports whether
 // the stored host keys changed.
-func (c *Client) exchangeWith(ctx context.Context, st *tailnet.Status, peer tailnet.Node, keys []sshkeys.Key) (bool, error) {
+func (c *Client) exchangeWith(ctx context.Context, st *tailnet.Status, peer tailnet.Node, keys publication) (bool, error) {
 	ip, _ := peer.PreferredIP()
 	rcpt := &store.Receipt{Peer: peer.StableID, PeerName: peer.ShortName, Time: c.now().UTC()}
 	hostsChanged, err := c.doExchange(ctx, st, peer, ip, keys, rcpt)
@@ -373,14 +393,23 @@ func processAccount() (string, error) {
 	return name, nil
 }
 
-func (c *Client) doExchange(ctx context.Context, st *tailnet.Status, peer tailnet.Node, ip netip.Addr, keys []sshkeys.Key, rcpt *store.Receipt) (bool, error) {
+func (c *Client) doExchange(ctx context.Context, st *tailnet.Status, peer tailnet.Node, ip netip.Addr, keys publication, rcpt *store.Receipt) (bool, error) {
 	var owner string
 	personal := st.Self.SameOwner(peer)
-	if personal {
+	if personal || len(keys.presented) > 0 {
 		info, ok := c.probe(ctx, peer)
-		if !ok || !info.Personal || !ProtoSupported(info.Protocol) {
+		compatible := ok && ProtoSupported(info.Protocol)
+		if personal && (!compatible || !info.Personal) {
 			return false, fmt.Errorf("no compatible personal tsid server at %s", peer.ShortName)
 		}
+		// Only share other devices' IDs and public keys with a verified
+		// receiver that explicitly supports them. Keep the v2 login intact.
+		if len(keys.presented) > 0 && (!compatible || !info.Presentations) {
+			rcpt.Rejected = append(rcpt.Rejected, store.Rejected{Reason: "peer did not advertise support for presented keys"})
+			keys.presented = nil
+		}
+	}
+	if personal {
 		who, err := c.TN.WhoIs(ctx, ip.String(), "")
 		if err != nil || who.Node.StableID != peer.StableID || !st.Self.SameOwner(who.Node) {
 			return false, fmt.Errorf("cannot verify same-owner peer %s", peer.ShortName)
@@ -393,7 +422,7 @@ func (c *Client) doExchange(ctx context.Context, st *tailnet.Status, peer tailne
 		}
 	}
 	req := Request{Proto: Proto, NodeID: st.Self.StableID, Account: owner}
-	for _, k := range keys {
+	for _, k := range keys.login {
 		lk := LoginKey{Key: k.String(), Comment: k.Comment}
 		if c.Signer != nil {
 			p, err := proof.Sign(c.Signer, st.Self.StableID, peer.StableID, owner, k, c.now())
@@ -401,10 +430,24 @@ func (c *Client) doExchange(ctx context.Context, st *tailnet.Status, peer tailne
 				c.log().Warn("cannot prove possession of key", "key", k.Fingerprint(), "err", err)
 			}
 			lk.Proof = p
+			if p != nil && len(keys.presented) > 0 && req.Presentation == nil {
+				req.Presentation, err = proof.SignPresentation(c.Signer, req.NodeID, peer.StableID, owner, k, keys.presented, c.now())
+				if err != nil {
+					c.log().Warn("cannot sign presentation", "err", err)
+				}
+			}
 		}
 		req.LoginKeys = append(req.LoginKeys, lk)
 	}
 	body, _ := json.Marshal(req)
+	if len(body) > MaxRequestBytes && req.Presentation != nil {
+		// Large imports must not prevent renewal of ordinary login keys.
+		req.Presentation = nil
+		body, _ = json.Marshal(req)
+		rcpt.Rejected = append(rcpt.Rejected, store.Rejected{Reason: "presented keys exceed exchange size limit"})
+	} else if len(keys.presented) > 0 && req.Presentation == nil {
+		rcpt.Rejected = append(rcpt.Rejected, store.Rejected{Reason: "cannot present keys without a signed login key"})
+	}
 	url := "http://" + net.JoinHostPort(ip.String(), strconv.Itoa(c.Port)) + Path
 	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
@@ -454,6 +497,9 @@ func (c *Client) doExchange(ctx context.Context, st *tailnet.Status, peer tailne
 		return false, fmt.Errorf("address %s belongs to %q, expected %q", ip, who.Node.StableID, peer.StableID)
 	}
 
+	if req.Presentation != nil && !resp.Receipt.PresentationHandled {
+		rcpt.Rejected = append(rcpt.Rejected, store.Rejected{Reason: "peer did not acknowledge presented keys"})
+	}
 	rcpt.AcceptedUsers = resp.Receipt.AcceptedUsers
 	rcpt.AcceptedKeys = resp.Receipt.AcceptedKeys
 	for _, r := range resp.Receipt.Rejected {

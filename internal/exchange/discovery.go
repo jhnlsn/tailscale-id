@@ -21,11 +21,12 @@ import (
 const infoPath = "/v1/info"
 
 type agentInfo struct {
-	Personal bool   `json:"personal,omitempty"`
-	Service  string `json:"service"`
-	NodeID   string `json:"node_id"`
-	Version  string `json:"version"`
-	Protocol int    `json:"protocol"`
+	Presentations bool   `json:"presentations,omitempty"`
+	Personal      bool   `json:"personal,omitempty"`
+	Service       string `json:"service"`
+	NodeID        string `json:"node_id"`
+	Version       string `json:"version"`
+	Protocol      int    `json:"protocol"`
 }
 
 func (s *Server) serveInfo(w http.ResponseWriter, r *http.Request, who *tailnet.WhoIs) {
@@ -42,7 +43,10 @@ func (s *Server) serveInfo(w http.ResponseWriter, r *http.Request, who *tailnet.
 		writeJSON(w, http.StatusForbidden, ErrorResponse{Error: "same owner required"})
 		return
 	}
-	writeJSON(w, http.StatusOK, agentInfo{Service: "tsid", NodeID: st.Self.StableID, Version: version.Version, Protocol: Proto, Personal: s.LocalUser != ""})
+	writeJSON(w, http.StatusOK, agentInfo{
+		Service: "tsid", NodeID: st.Self.StableID, Version: version.Version, Protocol: Proto,
+		Personal: s.LocalUser != "", Presentations: !s.RequireProof && !st.Userspace,
+	})
 }
 
 func (c *Client) probe(ctx context.Context, p tailnet.Node) (agentInfo, bool) {

@@ -77,9 +77,9 @@ type Config struct {
 	// needed with tailscaled in userspace networking mode
 	// (--socks5-server), which has no network interface to dial through.
 	SOCKS5 string `toml:"socks5"`
-	// ExtraSourceAddrs are added to the from= restriction on authorized
-	// keys. Userspace networking delivers tailnet connections from
-	// 127.0.0.1, so sshd there needs ["127.0.0.1", "::1"].
+	// ExtraSourceAddrs extend from= only for direct login keys. Userspace
+	// networking delivers connections from loopback, so sshd there needs
+	// ["127.0.0.1", "::1"].
 	ExtraSourceAddrs []string `toml:"extra_source_addrs"`
 	// RequireProof (server) rejects login keys that don't come with a
 	// signature proving the client holds the private key.
