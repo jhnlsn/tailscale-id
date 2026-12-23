@@ -297,3 +297,39 @@ func TestHelperRequiresConfiguredLogin(t *testing.T) {
 		}
 	}
 }
+
+// Use loopback to stand in for the tablet's address at the OpenSSH boundary.
+// The presenter is allowed to use loopback via extra_source_addrs. Its
+// exception must not transfer to the tablet's public key.
+func TestPresentedKeySource(t *testing.T) {
+	e := setup(t)
+	if e.user == "root" {
+		t.Skip("requires a regular login")
+	}
+	now := time.Now()
+	e.writeHosts(now, e.hostPub)
+	loop := netip.MustParseAddr("127.0.0.1")
+	other := netip.MustParseAddr("100.64.0.7")
+	grant := &store.NodeGrant{
+		StableID: "nLAPTOP", Name: "laptop", Account: e.user, IPs: []netip.Addr{other},
+		Users: policy.Grant{e.user: nil}, Rechecked: now, Expires: now.Add(time.Hour),
+		Presented: []store.PresentedKey{{SourceID: "nIPAD", Name: "ipad", Key: e.clientPub, IPs: []netip.Addr{loop}}},
+	}
+	g := &store.Grants{Heartbeat: now, Nodes: map[string]*store.NodeGrant{"nLAPTOP:" + e.user: grant}}
+	syncKeys := func() {
+		t.Helper()
+		if err := sshd.Sync(e.dir, e.user, g, time.Minute, loop.String()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	syncKeys()
+	e.startSshd()
+	if out, err := e.ssh(); err != nil || !strings.Contains(out, "tsid-ok") {
+		t.Fatalf("presented key login: %v %s", err, out)
+	}
+	grant.Presented[0].IPs = []netip.Addr{other}
+	syncKeys()
+	if out, err := e.ssh(); err == nil || !strings.Contains(out, "Permission denied") {
+		t.Fatalf("login from another address should fail: %v %s", err, out)
+	}
+}

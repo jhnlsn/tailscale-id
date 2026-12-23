@@ -24,7 +24,10 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go vet -tags e2e ./...
-      - run: go test -race -count=1 ./...
+      - name: Test with the race detector and report coverage
+        run: |
+          go test -race -count=1 -coverprofile="$RUNNER_TEMP/coverage.out" ./...
+          go tool cover -func="$RUNNER_TEMP/coverage.out" | tail -1
 
   fuzz:
     runs-on: ubuntu-24.04
@@ -34,6 +37,7 @@ jobs:
         include:
           - { pkg: ./internal/policy, target: FuzzEvaluate }
           - { pkg: ./internal/sshkeys, target: FuzzParse }
+          - { pkg: ./internal/sshd, target: FuzzManagedBlock }
           - { pkg: ./internal/exchange, target: FuzzDecodeRequest }
           - { pkg: ./internal/exchange, target: FuzzDecodeResponse }
     steps:

@@ -51,7 +51,8 @@ type Agent struct {
 	listeners map[string]context.CancelFunc
 	metricsLn map[string]context.CancelFunc
 
-	lastKeyErrs string
+	lastKeyErrs         string
+	lastPresentationErr string
 }
 
 // New builds an agent from configuration.
@@ -69,6 +70,7 @@ func New(cfg *config.Config, tn tailnet.Client, log *slog.Logger) *Agent {
 			OnChange:     a.Hooks.Dispatch,
 		}
 		if cfg.Role == config.Peer {
+			a.Server.LocalPresented = a.presentedKeys
 			a.Server.Publish = func(g *store.Grants) error {
 				return sshd.Sync(cfg.Home, cfg.LocalUser, g, cfg.HeartbeatMaxAge.Duration, cfg.ExtraSourceAddrs...)
 			}
@@ -82,6 +84,9 @@ func New(cfg *config.Config, tn tailnet.Client, log *slog.Logger) *Agent {
 		TN: tn, Port: cfg.Port, Targets: cfg.Targets, StateDir: cfg.StateDir,
 		Refresh: cfg.RefreshInterval.Duration, Audit: audit, Log: log,
 		LoginKeys: a.loginKeys,
+	}
+	if cfg.Role == config.Peer {
+		a.Client.Presented = a.presentedKeys
 	}
 	home := cfg.Home
 	if home == "" {
@@ -118,6 +123,27 @@ func (a *Agent) loginKeys() []sshkeys.Key {
 	}
 	a.lastKeyErrs = msg
 	return keys
+}
+
+// Read on each sync and recheck. Missing or invalid imports withdraw the
+// published set without disturbing the dedicated login identity.
+func (a *Agent) presentedKeys(st *tailnet.Status) []sshkeys.DeviceKey {
+	keys, err := store.LoadPresented(a.Cfg.StateDir)
+	if err != nil {
+		if err.Error() != a.lastPresentationErr {
+			a.Log.Warn("reading presented keys", "err", err)
+		}
+		a.lastPresentationErr = err.Error()
+		return nil
+	}
+	a.lastPresentationErr = ""
+	var out []sshkeys.DeviceKey
+	for _, p := range keys {
+		if device, ok := st.PeerByID(p.SourceID); ok && st.Self.SameOwner(device) {
+			out = append(out, sshkeys.DeviceKey{SourceID: p.SourceID, Key: p.Key.String()})
+		}
+	}
+	return out
 }
 
 // Run runs until ctx is cancelled.

@@ -53,6 +53,8 @@ type Server struct {
 	Log          *slog.Logger
 	// HostKeys returns this node's host public keys.
 	HostKeys func() []sshkeys.Key
+	// LocalPresented supplies this login's own imports, never received keys.
+	LocalPresented func(*tailnet.Status) []sshkeys.DeviceKey
 	// OnChange, if set, is called (synchronously) after a grant changes.
 	OnChange func(GrantEvent)
 	// Now is the clock; nil means time.Now.
@@ -146,6 +148,7 @@ func (s *Server) Load() error {
 			}
 		}
 	}
+	g.Local = nil // Rebuild from local imports on recheck.
 	s.grants = g
 	s.mu.Unlock()
 	return nil
@@ -407,7 +410,7 @@ func (s *Server) serveExchange(w http.ResponseWriter, r *http.Request, who *tail
 	}
 	s.Stats.exchange()
 
-	resp, err := s.apply(who, req, ev, st.Self)
+	resp, err := s.apply(r.Context(), who, req, ev, st)
 	if err != nil {
 		s.log().Error("persisting grants", "err", err)
 		writeJSON(w, http.StatusServiceUnavailable, ErrorResponse{Error: "could not persist grants"})
@@ -439,7 +442,8 @@ func (s *Server) canPend(node string) bool {
 }
 
 // apply evaluates one exchange and updates the stored grant.
-func (s *Server) apply(who *tailnet.WhoIs, req *Request, ev *store.Evidence, self tailnet.Node) (*Response, error) {
+func (s *Server) apply(ctx context.Context, who *tailnet.WhoIs, req *Request, ev *store.Evidence, st *tailnet.Status) (*Response, error) {
+	self := st.Self
 	now := s.now().UTC()
 	rc := Receipt{AcceptedUsers: []string{}, AcceptedKeys: []string{}, Shadow: s.Shadow}
 
@@ -460,6 +464,7 @@ func (s *Server) apply(who *tailnet.WhoIs, req *Request, ev *store.Evidence, sel
 	}
 
 	var keys []sshkeys.Key
+	var signer sshkeys.Key
 	seen := map[string]bool{}
 	for i, lk := range req.LoginKeys {
 		if i >= sshkeys.MaxKeys {
@@ -484,6 +489,9 @@ func (s *Server) apply(who *tailnet.WhoIs, req *Request, ev *store.Evidence, sel
 				continue
 			}
 		}
+		if req.Presentation != nil && lk.Proof != nil && req.Presentation.Signer == k.Fingerprint() {
+			signer = k
+		}
 		seen[k.String()] = true
 		keys = append(keys, k)
 		if lk.UserHint != "" {
@@ -502,6 +510,23 @@ func (s *Server) apply(who *tailnet.WhoIs, req *Request, ev *store.Evidence, sel
 		dropReason = "publishing account not granted"
 	case len(keys) == 0:
 		dropReason = "no valid login keys presented"
+	}
+
+	var presented []store.PresentedKey
+	if p := req.Presentation; p != nil {
+		rc.PresentationHandled = true
+		switch {
+		case dropReason != "":
+			// Never pend a presentation or allow it to create its own grant.
+		case len(p.Keys) > sshkeys.MaxKeys:
+			rc.Rejected = append(rc.Rejected, Rejection{Reason: "too many presented keys"})
+		case signer.Type == "" || p.Verify(req.NodeID, serverID, req.Account, signer, now) != nil:
+			rc.Rejected = append(rc.Rejected, Rejection{Reason: "presentation requires a signature from a proved login key"})
+		default:
+			var rejected []Rejection
+			presented, rejected = s.resolvePresented(ctx, st, who.Node, account, grant[account], p.Keys)
+			rc.Rejected = append(rc.Rejected, rejected...)
+		}
 	}
 
 	s.mu.Lock()
@@ -531,6 +556,7 @@ func (s *Server) apply(who *tailnet.WhoIs, req *Request, ev *store.Evidence, sel
 			IPs:       append([]netip.Addr(nil), who.Node.IPs...),
 			Users:     grant,
 			Keys:      keys,
+			Presented: presented,
 			FirstSeen: now,
 			Refreshed: now,
 			Rechecked: now,
@@ -543,14 +569,14 @@ func (s *Server) apply(who *tailnet.WhoIs, req *Request, ev *store.Evidence, sel
 		if prev != nil {
 			ng.FirstSeen = prev.FirstSeen
 			kind = store.EventGrantRefreshed
-			if !prev.Users.Equal(grant) || !slices.Equal(fps(prev.Keys), fps(keys)) || !slices.Equal(prev.IPs, ng.IPs) {
+			if !prev.Users.Equal(grant) || !slices.Equal(fps(prev.Keys), fps(keys)) || !slices.Equal(prev.IPs, ng.IPs) || !equalPresented(prev.Presented, ng.Presented) {
 				kind = store.EventGrantChanged
 			}
 		}
 		s.grants.Nodes[id] = ng
-		event = GrantEvent{Event: kind, Node: ng.StableID, Name: ng.Name, Users: grant, Keys: fps(keys)}
+		event = GrantEvent{Event: kind, Node: ng.StableID, Name: ng.Name, Users: grant, Keys: grantFingerprints(ng)}
 		rc.AcceptedUsers = grant.Users()
-		rc.AcceptedKeys = fps(keys)
+		rc.AcceptedKeys = event.Keys
 		rc.ExpiresIn = int64(s.GrantTTL / time.Second)
 	}
 	err := s.persistLocked()
@@ -623,6 +649,10 @@ func (s *Server) Recheck(ctx context.Context) (bool, error) {
 	s.mu.Unlock()
 	sort.Slice(snap, func(i, j int) bool { return snap[i].StableID < snap[j].StableID })
 
+	var local *store.NodeGrant
+	if netmapUsable {
+		local = s.localGrant(ctx, st, now)
+	}
 	results := make([]recheck, 0, len(snap))
 	var firstErr error
 	for _, ng := range snap {
@@ -633,7 +663,11 @@ func (s *Server) Recheck(ctx context.Context) (bool, error) {
 		case !netmapUsable && ng.OwnerID != 0:
 			r.drop = "personal identity unavailable"
 		case !netmapUsable:
-			continue
+			if len(ng.Presented) == 0 {
+				continue
+			}
+			// Keep direct policy keys, but fail closed for other devices.
+			r.unverified = true
 		case len(ng.IPs) == 0:
 			r.drop = "no tailnet addresses"
 		default:
@@ -652,7 +686,11 @@ func (s *Server) Recheck(ctx context.Context) (bool, error) {
 				if firstErr == nil {
 					firstErr = err
 				}
-				continue
+				if len(ng.Presented) == 0 {
+					continue
+				}
+				r.unverified = true
+				break
 			}
 			r.ev = evidence(ng.IPs[0].String(), who)
 			switch {
@@ -672,21 +710,29 @@ func (s *Server) Recheck(ctx context.Context) (bool, error) {
 				r.users = accountGrant(r.users, ng.Account)
 				r.ips = append([]netip.Addr(nil), who.Node.IPs...)
 			}
+			if len(r.users) > 0 && len(ng.Presented) > 0 {
+				r.presented, _ = s.resolvePresented(ctx, st, who.Node, ng.Account, r.users[ng.Account], presentations(ng.Presented))
+			}
 		}
 		results = append(results, r)
 	}
 
 	s.mu.Lock()
-	changed := false
+	localEvent, changed := s.updateLocalLocked(local)
 	var events []GrantEvent
 	var audits []store.AuditRecord
+	if localEvent.Event != "" {
+		events = append(events, localEvent)
+		audits = append(audits, store.AuditRecord{Event: localEvent.Event, Node: localEvent.Node, Name: localEvent.Name,
+			Users: localEvent.Users, Keys: localEvent.Keys, Reason: localEvent.Reason})
+	}
 	for _, r := range results {
 		e, ch := s.applyRecheckLocked(r, now)
 		changed = changed || ch
 		if e.Event != "" {
 			events = append(events, e)
 			audits = append(audits, store.AuditRecord{Event: e.Event, Node: e.Node, Name: e.Name,
-				Users: e.Users, Reason: e.Reason, Evidence: r.ev})
+				Users: e.Users, Keys: e.Keys, Reason: e.Reason, Evidence: r.ev})
 		}
 	}
 	if changed {
@@ -710,11 +756,13 @@ func (s *Server) Recheck(ctx context.Context) (bool, error) {
 
 // recheck is what one WhoIs re-check found.
 type recheck struct {
-	before store.NodeGrant
-	drop   string // non-empty: forget the node
-	users  policy.Grant
-	ips    []netip.Addr
-	ev     *store.Evidence
+	before     store.NodeGrant
+	unverified bool // withdraw presentations without refreshing the direct grant
+	presented  []store.PresentedKey
+	drop       string // non-empty: forget the node
+	users      policy.Grant
+	ips        []netip.Addr
+	ev         *store.Evidence
 }
 
 // applyRecheckLocked applies one result unless an exchange replaced the
@@ -728,7 +776,7 @@ func (s *Server) applyRecheckLocked(r recheck, now time.Time) (GrantEvent, bool)
 	if cur == nil || !cur.Refreshed.Equal(r.before.Refreshed) {
 		return GrantEvent{}, false
 	}
-	event := GrantEvent{Node: cur.StableID, Name: cur.Name, Keys: fps(cur.Keys)}
+	event := GrantEvent{Node: cur.StableID, Name: cur.Name, Keys: grantFingerprints(cur)}
 
 	if r.drop != "" {
 		delete(s.grants.Nodes, id)
@@ -740,6 +788,15 @@ func (s *Server) applyRecheckLocked(r recheck, now time.Time) (GrantEvent, bool)
 		return event, true
 	}
 
+	if r.unverified {
+		// Preserve the last successful check so the direct grant still lapses.
+		cur.Presented = nil
+		event.Event, event.Users, event.Keys = store.EventGrantChanged, cur.Users, fps(cur.Keys)
+		event.Reason = "presenter identity unavailable"
+		return event, true
+	}
+	presentedChanged := !equalPresented(cur.Presented, r.presented)
+	cur.Presented = r.presented
 	ipsChanged := !slices.Equal(cur.IPs, r.ips)
 	usersChanged := !cur.Users.Equal(r.users)
 	// After a gap (failed lookups, a sleeping machine) the published key may
@@ -757,9 +814,10 @@ func (s *Server) applyRecheckLocked(r recheck, now time.Time) (GrantEvent, bool)
 		cur.Users = r.users
 		s.grants.Nodes[id] = cur
 		event.Event, event.Users, event.Reason = store.EventGrantAdded, r.users, "policy now grants access"
-	case granted && (usersChanged || ipsChanged):
+	case granted && (usersChanged || ipsChanged || presentedChanged):
+		event.Keys = grantFingerprints(cur)
 		cur.Users = r.users
-		event.Event, event.Users, event.Reason = store.EventGrantChanged, r.users, "policy or addresses changed"
+		event.Event, event.Users, event.Reason = store.EventGrantChanged, r.users, "policy, addresses or presented keys changed"
 	default:
 		return GrantEvent{}, ipsChanged || overdue
 	}

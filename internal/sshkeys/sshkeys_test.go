@@ -93,11 +93,41 @@ func FuzzParse(f *testing.F) {
 		if err != nil {
 			return
 		}
-		if strings.ContainsAny(k.String()+k.Comment, "\n\r\x00,\" ") && strings.ContainsAny(k.Comment, "\n\r\x00,\" ") {
+		if strings.ContainsAny(k.Comment, "\n\r\x00,\" ") || len(k.Comment) > 64 {
 			t.Fatalf("unsafe key %+v", k)
 		}
-		if strings.ContainsAny(k.Data, " \n") {
-			t.Fatalf("unsafe data %q", k.Data)
+		if again, err := Parse(k.String(), k.Comment); err != nil || again != k {
+			t.Fatalf("non-canonical key %+v: got %+v, %v", k, again, err)
 		}
 	})
+}
+
+func TestRejectCertificate(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := &ssh.Certificate{Key: signer.PublicKey(), CertType: ssh.UserCert, ValidPrincipals: []string{"ops"}, ValidBefore: ssh.CertTimeInfinity}
+	if err := cert.SignCert(rand.Reader, signer); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Parse(string(ssh.MarshalAuthorizedKey(cert)), ""); err == nil || !strings.Contains(err.Error(), "certificates") {
+		t.Fatalf("expected certificate rejection, got %v", err)
+	}
+}
+
+func TestReadFilesKeepsGoodKeysOnError(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "good.pub")
+	if err := os.WriteFile(path, []byte(newTestKey(t, "good")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	keys, errs := ReadFiles([]string{filepath.Join(dir, "["), dir, path})
+	if len(errs) != 2 || len(keys) != 1 || keys[0].Comment != "good" {
+		t.Fatalf("keys=%v errors=%v", keys, errs)
+	}
 }

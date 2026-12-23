@@ -30,17 +30,18 @@ type LoginKey struct {
 	Key      string `json:"key"`                 // "type base64"
 	Comment  string `json:"comment,omitempty"`   // free text, sanitised by the server
 	UserHint string `json:"user_hint,omitempty"` // display only
-	// Proof shows the client holds the private key. Optional; servers
-	// require it only with require_proof.
+	// Required for personal grants, presentation signers and servers
+	// configured with require_proof.
 	Proof *proof.Proof `json:"proof,omitempty"`
 }
 
 // Request is the client's half of an exchange.
 type Request struct {
-	Account   string     `json:"account"`
-	Proto     int        `json:"proto"`
-	NodeID    string     `json:"node_id"`
-	LoginKeys []LoginKey `json:"login_keys"`
+	Presentation *proof.Presentation `json:"presentation,omitempty"`
+	Account      string              `json:"account"`
+	Proto        int                 `json:"proto"`
+	NodeID       string              `json:"node_id"`
+	LoginKeys    []LoginKey          `json:"login_keys"`
 }
 
 // Rejection says why something was not accepted. Key is the fingerprint, or
@@ -52,11 +53,13 @@ type Rejection struct {
 
 // Receipt tells the client exactly what the server did with its keys.
 type Receipt struct {
-	AcceptedUsers []string    `json:"accepted_users"`
-	AcceptedKeys  []string    `json:"accepted_keys"` // fingerprints
-	Rejected      []Rejection `json:"rejected,omitempty"`
-	Shadow        bool        `json:"shadow,omitempty"`
-	ExpiresIn     int64       `json:"expires_in_seconds,omitempty"`
+	// Distinguish old servers that silently ignore the optional extension.
+	PresentationHandled bool        `json:"presentation_handled,omitempty"`
+	AcceptedUsers       []string    `json:"accepted_users"`
+	AcceptedKeys        []string    `json:"accepted_keys"` // fingerprints
+	Rejected            []Rejection `json:"rejected,omitempty"`
+	Shadow              bool        `json:"shadow,omitempty"`
+	ExpiresIn           int64       `json:"expires_in_seconds,omitempty"`
 }
 
 // Response is the server's half of an exchange.
