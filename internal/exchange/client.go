@@ -444,6 +444,9 @@ func (c *Client) doExchange(ctx context.Context, st *tailnet.Status, peer tailne
 	if err != nil {
 		return false, fmt.Errorf("whois %s: %w", ip, err)
 	}
+	if who.Node.Expired {
+		return false, fmt.Errorf("peer %s expired during exchange", peer.ShortName)
+	}
 	if personal && !st.Self.SameOwner(who.Node) {
 		return false, fmt.Errorf("peer ownership changed")
 	}

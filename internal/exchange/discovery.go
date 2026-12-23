@@ -178,7 +178,7 @@ func (c *Client) discover(ctx context.Context, retries map[string]*peerState) {
 	// Discovery must not refresh the SSH heartbeat or managed known_hosts.
 	updated := *c.hosts
 	updated.Agents = agents
-	if err := store.WriteJSON(c.HostsPath(), &updated, 0o644); err != nil {
+	if err := store.WriteJSON(c.HostsPath(), &updated, 0o600); err != nil {
 		c.log().Error("writing discovery cache", "err", err)
 		return
 	}

@@ -97,6 +97,9 @@ func TestUpgradeFromMirror(t *testing.T) {
 	if _, b, err := upgradeInstaller(t.Context(), mirror.Client(), version.Major+".11.0", "", mirror.URL); err != nil || b != nil {
 		t.Fatalf("expected no downgrade, got %d bytes, %v", len(b), err)
 	}
+	if got, b, err := upgradeInstaller(t.Context(), mirror.Client(), version.Major+".11.0", target, mirror.URL); err != nil || got != target || string(b) != script {
+		t.Fatalf("explicit rollback: got %s, %d bytes, %v", got, len(b), err)
+	}
 }
 
 // testRelease is a published release served over HTTPS. Tests change files to
@@ -270,5 +273,32 @@ func TestUpgradeRequiresHTTPS(t *testing.T) {
 	}
 	if r.result() != "" {
 		t.Fatal("installer ran")
+	}
+}
+
+func TestUpgradeDownloadLimits(t *testing.T) {
+	client := newUpgrader().client
+	client.Transport = upgradeTransport(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		switch r.URL.Path {
+		case "/start":
+			http.Redirect(w, r, "/file", http.StatusFound)
+		case "/file":
+			fmt.Fprint(w, "abcd")
+		case "/loop":
+			http.Redirect(w, r, "/loop", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+		return w.Result(), nil
+	})
+	const base = "https://example.invalid"
+	if data, err := downloadUpgrade(t.Context(), client, base+"/start", 4); err != nil || string(data) != "abcd" {
+		t.Fatalf("valid redirect at limit: %q, %v", data, err)
+	}
+	for path, reason := range map[string]string{"/file": "too large", "/loop": "too many redirects", "/missing": "404"} {
+		if data, err := downloadUpgrade(t.Context(), client, base+path, 3); err == nil || !strings.Contains(err.Error(), reason) || len(data) > 0 {
+			t.Errorf("%s returned %q, %v, want %s", path, data, err, reason)
+		}
 	}
 }

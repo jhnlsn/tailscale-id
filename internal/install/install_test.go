@@ -6,12 +6,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jhnlsn/tailscale-id/internal/config"
 	"github.com/jhnlsn/tailscale-id/internal/service"
 	"github.com/jhnlsn/tailscale-id/internal/sshd"
+	"github.com/jhnlsn/tailscale-id/internal/store"
 	"github.com/jhnlsn/tailscale-id/internal/sys"
 	"github.com/jhnlsn/tailscale-id/internal/tailnet"
 )
@@ -170,13 +173,57 @@ func TestAdoptUserConfig(t *testing.T) {
 	}
 }
 
+func TestInstallOverrides(t *testing.T) {
+	e, o := fixture(t)
+	path := config.UserConfigPath(home)
+	mustWrite(t, e.P(path), "role = \"client\"\ntargets = []\n[metrics]\nport = 9000\n")
+	if _, err := Peer(t.Context(), e, o); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(e.P(path), config.Peer, home)
+	if err != nil || !slices.Equal(cfg.Targets, []string{"autogroup:self"}) || cfg.Metrics.Port != 9000 {
+		t.Fatalf("migration: %+v %v", cfg, err)
+	}
+	o.Self = e.P(config.UserBinary(home))
+	o.Targets = []string{"tag:web", "tag:db"}
+	o.Capability = "example.com/ssh"
+	if _, err := Peer(t.Context(), e, o); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = config.Load(e.P(path), config.Peer, home)
+	if err != nil || !slices.Equal(cfg.Targets, o.Targets) || cfg.Capability != o.Capability || cfg.Metrics.Port != 9000 {
+		t.Fatalf("overrides: %+v %v", cfg, err)
+	}
+	before := read(t, e, path)
+	o.Targets = []string{"invalid"}
+	if started, err := Peer(t.Context(), e, o); started || err == nil || !strings.Contains(err.Error(), "target") {
+		t.Fatalf("invalid target: started=%v err=%v", started, err)
+	}
+	if read(t, e, path) != before || !e.Exists(service.UserPath(e.GOOS, home)) {
+		t.Fatal("invalid overrides disturbed the existing installation")
+	}
+}
+
+type unreachable struct{ tailnet.Client }
+
+func (unreachable) Status(context.Context) (*tailnet.Status, error) {
+	return nil, errors.New("socket unavailable")
+}
+
 func TestUserInstallGuards(t *testing.T) {
-	for _, which := range []string{"root", "system", "wrong login", "offline", "symlink", "malformed"} {
+	for _, which := range []string{
+		"root", "root login", "tsid login", "relative home", "system", "wrong login",
+		"offline", "unreachable", "server", "invalid config", "symlink", "malformed", "missing binary",
+	} {
 		t.Run(which, func(t *testing.T) {
 			e, o := fixture(t)
 			switch which {
 			case "root":
 				e.Euid = 0
+			case "root login", "tsid login":
+				o.LocalUser = strings.TrimSuffix(which, " login")
+			case "relative home":
+				o.Home = "home/me"
 			case "system":
 				mustWrite(t, e.P("/etc/systemd/system/tsid.service"), "legacy")
 			case "wrong login":
@@ -185,6 +232,14 @@ func TestUserInstallGuards(t *testing.T) {
 				tn := tailnet.NewFake(tailnet.Node{})
 				tn.SetBackendState("NeedsLogin")
 				o.TN = tn
+			case "unreachable":
+				o.TN = unreachable{o.TN}
+			case "server":
+				mustWrite(t, e.P(config.UserConfigPath(home)), "role = \"server\"\n")
+			case "invalid config":
+				mustWrite(t, e.P(config.UserConfigPath(home)), "port = -1\n")
+			case "missing binary":
+				o.Self = e.P("/missing")
 			case "symlink":
 				target := t.TempDir()
 				if err := os.MkdirAll(e.P(home), 0700); err != nil {
@@ -201,11 +256,91 @@ func TestUserInstallGuards(t *testing.T) {
 			case "malformed":
 				mustWrite(t, e.P(home+"/.ssh/authorized_keys"), sys.BeginMarker+"\n")
 			}
-			if _, err := Peer(t.Context(), e, o); err == nil {
-				t.Fatal("install succeeded")
+			if started, err := Peer(t.Context(), e, o); err == nil || started {
+				t.Fatalf("unexpected install result: started=%v err=%v", started, err)
 			}
-			if e.Exists(service.UserPath(e.GOOS, home)) {
-				t.Fatal("service left behind")
+			if e.Exists(service.UserPath(e.GOOS, home)) || e.Exists(config.UserBinary(home)) {
+				t.Fatal("service or binary left behind")
+			}
+		})
+	}
+}
+
+func TestInstallWaitsForNewHeartbeat(t *testing.T) {
+	e, o := fixture(t)
+	path := e.P(filepath.Join(config.UserStateDir(home), store.HostsFile))
+	mustWrite(t, path, "{}")
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	o.WaitHeartbeat = 20 * time.Millisecond
+	if started, err := Peer(t.Context(), e, o); started || err == nil || !strings.Contains(err.Error(), "first heartbeat") {
+		t.Fatalf("stale heartbeat: started=%v err=%v", started, err)
+	}
+	run := e.Run
+	e.Run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "systemctl" && slices.Contains(args, "enable") {
+			mustWrite(t, path, "{}")
+		}
+		return run(ctx, name, args...)
+	}
+	o.WaitHeartbeat = time.Second
+	if started, err := Peer(t.Context(), e, o); !started || err != nil {
+		t.Fatalf("new heartbeat: started=%v err=%v", started, err)
+	}
+}
+
+func TestUninstallPreservesFiles(t *testing.T) {
+	for _, which := range []string{"root", "relative home", "dry run", "failed stop", "busy agent", "malformed"} {
+		t.Run(which, func(t *testing.T) {
+			e, o := fixture(t)
+			if _, err := Peer(t.Context(), e, o); err != nil {
+				t.Fatal(err)
+			}
+			ctx := t.Context()
+			opts := UninstallOptions{Home: home, Purge: true}
+			keys := home + "/.ssh/authorized_keys"
+			if err := sshd.UpdateFile(e.P(home), "authorized_keys", "managed"); err != nil {
+				t.Fatal(err)
+			}
+			switch which {
+			case "root":
+				e.Euid = 0
+			case "relative home":
+				opts.Home = "home/me"
+			case "dry run":
+				e.DryRun = true
+			case "failed stop":
+				run := e.Run
+				e.Run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+					if name == "systemctl" && slices.Contains(args, "disable") {
+						return nil, errors.New("failed stop")
+					}
+					return run(ctx, name, args...)
+				}
+			case "busy agent":
+				lock, err := sshd.LockAgent(e.P(home))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer lock.Close()
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			case "malformed":
+				mustWrite(t, e.P(keys), sys.BeginMarker+"\n")
+			}
+			before := read(t, e, keys)
+			err := Uninstall(ctx, e, opts)
+			if (err == nil) != e.DryRun || which == "busy agent" && !errors.Is(err, context.Canceled) {
+				t.Fatalf("unexpected uninstall result: %v", err)
+			}
+			if read(t, e, keys) != before || !e.Exists(config.UserConfigPath(home)) || !e.Exists(config.UserStateDir(home)) {
+				t.Fatal("uninstall changed keys, config or state")
+			}
+			if which != "busy agent" && which != "malformed" && !e.Exists(service.UserPath(e.GOOS, home)) {
+				t.Fatal("removed service")
 			}
 		})
 	}
@@ -248,5 +383,22 @@ func TestSetTOMLKey(t *testing.T) {
 	got = SetTOMLKey("[hooks]\nshadow = 1\n", "shadow", "true")
 	if !strings.HasPrefix(got, "shadow = true\n[hooks]") {
 		t.Fatalf("%q", got)
+	}
+}
+
+func TestPurgeLeavesCustomState(t *testing.T) {
+	e, o := fixture(t)
+	const custom = home + "/custom"
+	configPath := config.UserConfigPath(home)
+	mustWrite(t, e.P(configPath), "local_user = 'me'\nstate_dir = '"+custom+"'\n")
+	if _, err := Peer(t.Context(), e, o); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, e.P(custom+"/keep"), "mine")
+	if err := Uninstall(t.Context(), e, UninstallOptions{Home: home, Purge: true}); err != nil {
+		t.Fatal(err)
+	}
+	if e.Exists(configPath) || read(t, e, custom+"/keep") != "mine" {
+		t.Fatal("purge must remove config and leave custom state alone")
 	}
 }
