@@ -15,6 +15,7 @@ import (
 	"github.com/jhnlsn/tailscale-id/internal/policy"
 	"github.com/jhnlsn/tailscale-id/internal/sshkeys"
 	"github.com/jhnlsn/tailscale-id/internal/store"
+	"github.com/jhnlsn/tailscale-id/internal/tailnet"
 )
 
 func saveState(t *testing.T, dir, file string, data any) {
@@ -68,7 +69,8 @@ policy_only = true`)
 			t.Errorf("status missing configuration: %+v", got)
 		}
 	}
-	requireText(t, cliOutput(t, "list"), "GRANTS", "laptop", "deploy", "no-pty", fp, "HOST KEYS", "server,server.example.ts.net")
+	list := strings.Join(strings.Fields(cliOutput(t, "list")), " ")
+	requireText(t, list, "GRANTS", "laptop deploy no-pty "+fp, "laptop other - "+fp, "HOST KEYS", "server,server.example.ts.net")
 	why := cliOutput(t, "why", "deploy")
 	requireText(t, why, fp, "laptop (n1), owner alex@example.com", "100.64.0.1", "deploy (no-pty)", policy.DefaultCapability)
 	if strings.Contains(why, "other (no options)") {
@@ -109,6 +111,37 @@ policy_only = true`)
 	if out != "" || !strings.Contains(stderr, "state is stale") {
 		t.Fatalf("stale state: stdout %q, stderr %q", out, stderr)
 	}
+}
+
+func TestCLIStatusPresentedKeys(t *testing.T) {
+	state := cliHome(t, `local_user = "deploy"`)
+	tn := tailnet.NewFake(tailnet.Node{ShortName: "laptop"})
+	keys := []store.PresentedKey{{SourceID: "tablet", Key: publicKey(t)}}
+	if err := addPresented(state, keys); err != nil {
+		t.Fatal(err)
+	}
+	requireText(t, statusText(t, tn), "1 imported, 0 in local grants")
+	keys[0].Name, keys[0].Options = "iPad", []string{"no-pty"}
+	local := &store.NodeGrant{StableID: "self", Name: "laptop", Account: "deploy", Users: policy.Grant{"deploy": nil}, Presented: keys}
+	saveState(t, state, store.GrantsFile, store.Grants{Local: local})
+	requireText(t, statusText(t, tn), "1 imported, 1 in local grants")
+	requireText(t, cliOutput(t, "list"), "iPad (via laptop)", "no-pty")
+	requireText(t, cliOutput(t, "why", "deploy"), "iPad (tablet)", "presented by: laptop (self)", "deploy (no-pty)")
+	var got struct{ Presented []store.PresentedKey }
+	if err := json.Unmarshal([]byte(cliOutput(t, "status", "--json")), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Presented) != 1 || got.Presented[0].SourceID != "tablet" {
+		t.Fatalf("status missing presented key: %+v", got)
+	}
+
+	saveState(t, state, store.PresentedFile, map[string]int{"schema": 999})
+	requireText(t, statusText(t, tn), "presented keys:", store.PresentedFile, "host heartbeat:")
+	out, stderr := invokeCLI(t, 1, "status", "--json")
+	if out != "" {
+		t.Errorf("unexpected partial JSON: %q", out)
+	}
+	requireText(t, stderr, store.PresentedFile, "upgrade tsid")
 }
 
 func TestCLIKnownHostsSources(t *testing.T) {
