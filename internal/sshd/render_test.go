@@ -92,3 +92,20 @@ func TestAuthorizedKeysExtraSources(t *testing.T) {
 		t.Fatalf("%q", b.String())
 	}
 }
+
+func TestParseVersion(t *testing.T) {
+	for _, tc := range []struct {
+		banner       string
+		major, minor int
+		ok           bool
+	}{
+		{"OpenSSH_9.6p1 Ubuntu-3ubuntu13, OpenSSL 3.0.13", 9, 6, true},
+		{"OpenSSH_for_Windows_8.10", 8, 10, true},
+		{"OpenSSL 3.0.13", 0, 0, false},
+		{"OpenSSH_9", 0, 0, false},
+	} {
+		if major, minor, ok := ParseVersion(tc.banner); major != tc.major || minor != tc.minor || ok != tc.ok {
+			t.Errorf("%q: got %d.%d, ok=%v", tc.banner, major, minor, ok)
+		}
+	}
+}

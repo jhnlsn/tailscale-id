@@ -1,10 +1,13 @@
 # tsid
 
 Use ordinary OpenSSH between your Tailscale devices. Install the same agent
-on every machine. Each peer creates its own Ed25519 identity, sends its public
-key to eligible peers, and learns their SSH host keys. It also checks incoming
-keys for the local login. Existing SSH keys and static `authorized_keys`
-entries stay untouched.
+on each SSH host. [Client-only devices](#ssh-from-an-ipad-or-phone) can use
+an existing SSH key without running tsid.
+
+Each peer creates its own Ed25519 identity, sends its public key to eligible
+peers, and learns their SSH host keys. It also checks incoming keys for the
+local login. Existing SSH keys and static `authorized_keys` entries stay
+untouched.
 
 ## Personal machines
 
@@ -64,6 +67,39 @@ devices may be able to publish their own key for the selected login.
 Use this mode only when you trust all users of those devices. See the
 [security model](docs/security.md).
 
+## SSH from an iPad or phone
+
+Run Tailscale and Termius on the iPad. Keep the private key in Termius.
+On one of your personal tsid machines, import the matching **public** key
+and name the iPad as the source. Replace `ipad` with its Tailscale name.
+
+```sh
+tsid present add --from ipad ~/Downloads/termius.pub
+tsid present list
+tsid status
+```
+
+If the key is on GitHub, preview the fingerprints and choose the one that
+matches Termius. Replace the username and fingerprint below.
+
+```sh
+tsid present add --from ipad --github USER --dry-run
+tsid present add --from ipad --github USER --fingerprint 'SHA256:...'
+```
+
+The agent applies the key locally and sends it to its configured targets.
+Each receiving machine needs a build with `present` support. The iPad only
+needs network access to the SSH port. In Termius, use the destination's
+Tailscale name, its local login, and the matching key. Verify the host
+fingerprint on first connection. The iPad needs neither sshd nor tsid.
+
+This grants incoming access from that specific Tailscale device. The
+presenter and iPad must be untagged, unshared devices with the same owner.
+GitHub imports are snapshots. To revoke a key, run
+`tsid present remove 'SHA256:...'` on the machine that imported it.
+See [managing presented keys](docs/operations.md#managing-presented-keys)
+for other inputs, policy requirements and expiry.
+
 ## Rotate the key
 
 Run `tsid rotate` as the login user, then check `tsid status`. The running
@@ -112,6 +148,7 @@ See [configuration](docs/configuration.md#capability) and the
 | `tsid list` | Incoming grants and trusted host keys |
 | `tsid why <fingerprint or user>` | Which node has access, through which grant, until when |
 | `tsid doctor` | Check the installation |
+| `tsid present add/list/remove` | Manage SSH public keys for client-only Tailscale devices |
 | `tsid rotate` | Replace the dedicated client key pair |
 | `tsid upgrade --check` | Show the selected release without installing it |
 | `tsid upgrade` | Install the newest stable release in the current major if newer |

@@ -239,6 +239,8 @@ func TestClientListenersAndDisconnect(t *testing.T) {
 	tn.Alias(netip.MustParseAddr("127.0.0.1"), "peer")
 	check("/metrics", http.StatusOK)
 	check("/v1/info", http.StatusNotFound)
+	tn.SetPeer(tailnet.Node{StableID: "peer", Expired: true})
+	check("/metrics", http.StatusForbidden)
 	tn.SetBackendState("Stopped")
 	a.reconcileListeners(ctx)
 	waitFor(t, "metrics listener closed", func() bool {

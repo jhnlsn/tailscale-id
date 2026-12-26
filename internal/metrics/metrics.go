@@ -43,11 +43,12 @@ func (s *Source) Write(w io.Writer) {
 		g := s.Server.Grants()
 		users := 0
 		keys := 0
-		for _, n := range g.Nodes {
+		nodes := g.SortedNodes()
+		for _, n := range nodes {
 			users += len(n.Users)
-			keys += len(n.Keys)
+			keys += len(n.Keys) + len(n.Presented)
 		}
-		gauge(w, "tsid_server_grants", "Client nodes holding a grant on this server.", float64(len(g.Nodes)))
+		gauge(w, "tsid_server_grants", "Client nodes holding a grant on this server.", float64(len(nodes)))
 		gauge(w, "tsid_server_granted_users", "Sum over nodes of local users granted.", float64(users))
 		gauge(w, "tsid_server_keys", "Login keys currently authorized.", float64(keys))
 		gauge(w, "tsid_server_heartbeat_age_seconds", "Seconds since the server state heartbeat.", age(g.Heartbeat, now))

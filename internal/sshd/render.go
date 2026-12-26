@@ -17,8 +17,7 @@ import (
 // sshd falls back to static keys only (fail closed). A grant whose node was
 // last verified longer than maxAge ago is left out for the same reason.
 //
-// extraSources are added to every from= restriction (see
-// config.ExtraSourceAddrs).
+// extraSources apply only to the publishing node's own keys.
 func AuthorizedKeys(w io.Writer, g *store.Grants, user string, now time.Time, maxAge time.Duration, extraSources ...string) (int, error) {
 	return render(w, g, user, now, maxAge, false, extraSources...)
 }
@@ -29,7 +28,7 @@ func render(w io.Writer, g *store.Grants, user string, now time.Time, maxAge tim
 	}
 	n := 0
 	for _, ng := range g.SortedNodes() {
-		opts, ok := ng.Users[user]
+		_, ok := ng.Users[user]
 		if !ok || ng.Account == "" || ng.Account != user || len(ng.IPs) == 0 {
 			continue
 		}
@@ -49,13 +48,23 @@ func render(w io.Writer, g *store.Grants, user string, now time.Time, maxAge tim
 		if !until.After(now) {
 			continue
 		}
-		prefix := Options(ng.IPs, opts, extraSources...)
+		var expiry string
 		if expire {
 			// Older OpenSSH releases only understand system-local timestamps.
-			prefix += fmt.Sprintf(",expiry-time=\"%s\"", until.In(systemZone()).Format("20060102150405"))
+			expiry = fmt.Sprintf(",expiry-time=\"%s\"", until.In(systemZone()).Format("20060102150405"))
 		}
-		for _, k := range ng.Keys {
-			fmt.Fprintf(w, "%s %s %s\n", prefix, k.String(), Comment(ng))
+		for login := range ng.Logins() {
+			if len(login.IPs) == 0 {
+				continue
+			}
+			extra, comment := extraSources, Comment(ng)
+			if login.SourceID != ng.StableID {
+				// Loopback and other configured exceptions cannot identify
+				// the specific device selected by the presenter.
+				extra = nil
+				comment += ":for:" + sanitize(login.Name) + ":" + sanitize(login.SourceID)
+			}
+			fmt.Fprintf(w, "%s%s %s %s\n", Options(login.IPs, login.Options, extra...), expiry, login.Key.String(), comment)
 			n++
 		}
 	}
