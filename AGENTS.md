@@ -7,3 +7,8 @@ title without rewriting branch history.
 
 Follow the [testing and compatibility guidance](docs/development.md) and
 summarize the checks you ran in the PR description.
+
+Ready PRs by `jhnlsn` from this repository into `main` merge automatically
+when checks pass. Use a draft if the user wants to inspect the change
+before it lands. Leave [release approval](docs/development.md#releasing)
+to the user.

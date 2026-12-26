@@ -4,6 +4,10 @@ Keep each pull request focused on one logical change. Describe why it is
 needed and how you tested it. See [Development and testing](docs/development.md)
 for test commands and compatibility requirements.
 
+All PRs into `main` must pass the [merge checks](docs/development.md#merging).
+GitHub automatically squash-merges ready PRs from `jhnlsn` on branches in
+this repository. A maintainer merges other contributors' PRs.
+
 ## Pull request titles
 
 Use a [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)
