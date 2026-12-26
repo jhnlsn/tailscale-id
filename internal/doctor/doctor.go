@@ -98,7 +98,7 @@ func Run(ctx context.Context, o Options) []Check {
 		case !store.Fresh(g.Heartbeat, time.Now(), cfg.HeartbeatMaxAge.Duration):
 			add("heartbeat", Fail, "grant state is stale (heartbeat %s); is the agent running? managed keys expire without refresh", ago(g.Heartbeat))
 		default:
-			add("heartbeat", OK, "grant heartbeat %s, %d account grant(s)", ago(g.Heartbeat), len(g.Nodes))
+			add("heartbeat", OK, "grant heartbeat %s, %d account grant(s)", ago(g.Heartbeat), g.Count())
 		}
 		if keys, errs := hostKeys, keyErrs; len(keys) == 0 {
 			add("host-keys", Warn, "no readable host keys in %v %v", cfg.HostKeys, errs)

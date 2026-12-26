@@ -20,6 +20,25 @@ docker run --rm -v "$PWD/art:/art:ro" debian:12 sh /art/container.sh
 sudo TSID_DISPOSABLE=1 sh art/system.sh art
 ```
 
+## Coverage
+
+The [feature inventory](test-coverage.md) maps each behavior to success and
+failure cases. CI runs the race detector and reports statement coverage for
+each package and the project. To inspect uncovered statements locally, run
+
+```sh
+go test -race -count=1 -coverprofile=coverage.out ./...
+go tool cover -func=coverage.out
+go tool cover -html=coverage.out
+```
+
+CI also fuzzes capability merging, key parsing, request and response decoding,
+and managed SSH file edits. To reproduce one target locally, run
+
+```sh
+go test -run='^$' -fuzz='^FuzzManagedBlock$' -fuzztime=30s ./internal/sshd
+```
+
 ## Layout
 
 | Path | Contents |

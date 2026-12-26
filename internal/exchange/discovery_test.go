@@ -2,9 +2,15 @@ package exchange
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"os"
+	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -109,5 +115,52 @@ func TestLegacyServerStillExchanges(t *testing.T) {
 	state := h.cli.Hosts()
 	if len(state.Agents) != 0 || state.Hosts[serverNode.StableID] == nil || len(h.srv.Grants().Nodes) != 1 {
 		t.Fatal("discovery failure interfered with key exchange")
+	}
+}
+
+func TestDiscoveryPreservesClientState(t *testing.T) {
+	h := newHarness(t)
+	h.sync(true)
+	before := h.cli.Hosts()
+	h.advance(5 * time.Minute)
+	wake := make(chan struct{}, 1)
+	wake <- struct{}{}
+	close(wake)
+	h.cli.RunDiscovery(t.Context(), wake)
+	after, err := store.LoadHosts(h.cli.HostsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Agents[serverNode.StableID].Status != "online" || !after.Heartbeat.Equal(before.Heartbeat) ||
+		!reflect.DeepEqual(after.Hosts, before.Hosts) || !reflect.DeepEqual(after.Receipts, before.Receipts) {
+		t.Fatalf("discovery changed client state: before=%+v after=%+v", before, after)
+	}
+	if fi, err := os.Stat(h.cli.HostsPath()); err != nil || fi.Mode().Perm() != 0600 {
+		t.Fatalf("discovery changed private host cache mode: %v %v", fi, err)
+	}
+}
+
+func TestDiscoveryBudget(t *testing.T) {
+	h := newHarness(t)
+	for i := range 8 {
+		p := serverNode
+		p.StableID = fmt.Sprintf("extra%d", i)
+		p.IPs = []netip.Addr{netip.AddrFrom4([4]byte{100, 64, 1, byte(i + 1)})}
+		h.cliTN.SetPeer(p)
+	}
+	var attempts atomic.Int32
+	h.cli.Dial = func(context.Context, string, string) (net.Conn, error) {
+		attempts.Add(1)
+		return nil, errors.New("offline")
+	}
+	retries := map[string]*peerState{}
+	for i, want := range []int32{8, 1, 0} {
+		h.cli.discover(t.Context(), retries)
+		if got := attempts.Swap(0); got != want {
+			t.Fatalf("pass %d: tried %d peers, want %d", i, got, want)
+		}
+	}
+	if len(h.cli.Hosts().Agents) != 0 {
+		t.Fatal("failed probes added agents")
 	}
 }

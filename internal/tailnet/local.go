@@ -59,7 +59,7 @@ func fromPeerStatus(ps *ipnstate.PeerStatus, st *ipnstate.Status) Node {
 	n := Node{
 		StableID: string(ps.ID),
 		UserID:   int64(ps.UserID),
-		Shared:   ps.AltSharerUserID != 0,
+		Shared:   ps.AltSharerUserID != 0 || ps.ShareeNode,
 		NodeKey:  ps.PublicKey.String(),
 		DNSName:  strings.TrimSuffix(ps.DNSName, "."),
 		IPs:      append([]netip.Addr(nil), ps.TailscaleIPs...),
@@ -105,7 +105,7 @@ func (l *Local) WhoIs(ctx context.Context, addr, capName string) (*WhoIs, error)
 	out := &WhoIs{Node: Node{
 		StableID: string(n.StableID),
 		UserID:   int64(n.User),
-		Shared:   n.Sharer != 0,
+		Shared:   n.Sharer != 0 || (n.Hostinfo.Valid() && n.Hostinfo.ShareeNode()),
 		NodeKey:  n.Key.String(),
 		DNSName:  strings.TrimSuffix(n.Name, "."),
 		Tags:     append([]string(nil), n.Tags...),

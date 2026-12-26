@@ -18,7 +18,7 @@ whatever they give you.
 
 ## Personal mode
 
-By default a peer accepts only a signed key from a device with
+By default a peer accepts a signed publication from a device with
 the same nonzero Tailscale owner ID. Both peers must be untagged, active
 and free of Tailscale sharing indicators. The client omits its username.
 The server rejects requests that select an account. It checks ownership
@@ -59,12 +59,39 @@ even with proof of possession of its own key. Grant only the accounts you
 trust every user of that device to access. For mutually untrusted users,
 use separate device identities and narrow grants.
 
+## Presented keys
+
+A trusted peer can sign a list of additional public keys for a specific
+device such as an iPad. The signature binds the device IDs and keys to the
+presenter, destination, account scope and time. The signing key must also
+pass the normal login proof in the same exchange. The presenter vouches
+for the association. OpenSSH verifies possession of the corresponding
+private key when the device logs in. Check imported fingerprints carefully.
+
+The receiving agent uses its own netmap and `WhoIs` to verify the source's
+stable ID, owner and tailnet addresses. The presenter and source must be
+unshared, untagged, unexpired devices with the same nonzero owner ID.
+Personal mode also requires the destination to have that owner. The
+importer's local login uses the same source checks for its own imports.
+
+Policy destinations require the SSH source to hold its own app grant for
+the login. A remote presenter must also hold a grant for that account.
+Both sets of restrictions apply. Conflicting forced commands prevent
+access. Enabling `require_proof` rejects presented keys entirely.
+
+Each presented key is restricted to the source device's verified tailnet
+addresses. The receiver ignores `extra_source_addrs` for these keys and
+rejects them in userspace networking mode, where sshd sees loopback.
+Rechecks withdraw access when either identity can no longer be verified.
+A remote presentation expires with the presenter's grant. A new exchange
+replaces that presenter's whole list. Received keys are never republished.
+
 ## What tsid enforces
 
-- Keys are accepted only over a direct connection from the node that owns
-  them. Nothing is relayed, so a compromised node cannot vouch for another.
-- Each authorized key carries `from=` with its node's tailnet addresses. A
-  copied private key is useless from anywhere else.
+- Remote keys arrive directly from the authenticated publishing node.
+  A compromised publisher can present keys for its other eligible devices.
+- Each authorized key carries `from=` with its SSH source's tailnet addresses.
+  Direct keys may also use locally configured extra source addresses.
 - A server that cannot show a recent heartbeat authorizes nothing.
 - Capability entries with unknown options are ignored.
 - Public keys are parsed strictly: no options or certificates, RSA of at least
