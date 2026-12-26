@@ -1,19 +1,7 @@
 name: installer
 
 on:
-  pull_request:
-    paths:
-      - "scripts/**"
-      - "cmd/tsid/**"
-      - "internal/agent/**"
-      - "test/installer/**"
-      - "internal/install/**"
-      - "internal/service/**"
-      - "internal/sshd/**"
-      - "internal/sshclient/**"
-      - "internal/sys/**"
-      - ".goreleaser.yaml"
-      - ".github/workflows/installer.yml"
+  # ci.yml calls this for PRs that touch the installer or its inputs.
   schedule:
     - cron: "41 6 * * *"
   workflow_dispatch:
