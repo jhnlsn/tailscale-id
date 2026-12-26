@@ -85,3 +85,52 @@ jobs:
         with:
           version: v2.20.6
           args: release --snapshot --clean --skip=sign,publish
+
+  # Filtering an entire workflow would leave a required check pending on
+  # unrelated PRs. Compare the test merge with its first parent instead.
+  installer-paths:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    outputs:
+      required: ${{ steps.paths.outputs.required }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: paths
+        run: |
+          files=$(git diff --name-only --no-renames HEAD^1 HEAD -- \
+            scripts/ cmd/tsid/ test/installer/ \
+            internal/{agent,install,service,sshd,sshclient,sys}/ \
+            .goreleaser.yaml .github/workflows/{ci,installer}.yml)
+          if [[ -n "$files" ]]; then
+            echo 'required=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'required=false' >> "$GITHUB_OUTPUT"
+          fi
+
+  installer:
+    needs: installer-paths
+    if: needs.installer-paths.outputs.required == 'true'
+    uses: ./.github/workflows/installer.yml
+
+  # Wait for the entire fuzz and installer matrices, including future entries.
+  pr-checks:
+    if: always() && github.event_name == 'pull_request'
+    needs: [test, fuzz, lint, build, installer-paths, installer]
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Require every applicable job to succeed
+        env:
+          PASSED: >-
+            ${{ needs.test.result == 'success' &&
+                needs.fuzz.result == 'success' &&
+                needs.lint.result == 'success' &&
+                needs.build.result == 'success' &&
+                needs.installer-paths.result == 'success' &&
+                (needs.installer.result == 'success' ||
+                 (needs.installer-paths.outputs.required == 'false' &&
+                  needs.installer.result == 'skipped')) }}
+        run: test "$PASSED" = true

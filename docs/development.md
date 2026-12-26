@@ -87,27 +87,31 @@ exchange, real SSH both ways and key rotation against the working tree.
 For user releases it also checks that each CLI can read the other's
 default config and state. Legacy system releases get peer tests only.
 
+## Merging
+
+`main` requires a pull request and passing checks. No review is required.
+GitHub automatically squash-merges ready PRs that `jhnlsn` opens from this
+repository into `main`. Keep a PR in draft to hold it. Dependabot and other
+contributors' PRs remain available for manual merge.
+
+The [PR title](../CONTRIBUTING.md#pull-request-titles) becomes the squash
+commit subject. The title check and end-to-end suite run separately from
+`pr-checks`, which waits for tests, lint, the snapshot build, all fuzz
+targets and the installer matrix when applicable. Include new PR jobs in
+`pr-checks` or require them in the `main` ruleset.
+
 ## Releasing
 
-Push a `vMAJOR.MINOR.PATCH` tag. `release.yml` requires CI, the mixed-version
-and other end-to-end tests, and the installer matrix to pass before
-goreleaser publishes the archives, packages, `install.sh`, signed checksums and
-attestations. The Homebrew cask is published only if the repository secret
-`HOMEBREW_TAP_TOKEN` exists.
+Only `jhnlsn` can push a new `vMAJOR.MINOR.PATCH` tag. Point it at a commit
+on `main`. The release workflow checks that commit's ancestry and reruns CI,
+end-to-end tests and the full installer matrix. Merging a PR never cuts a
+release.
 
-Recommended repository settings:
-
-- Protect `main` and require pull requests. Keep the existing CI checks and
-  require `conventional-title` from GitHub Actions. Enable this requirement
-  after the workflow lands on `main` and has passed at least once. Edit the
-  [titles of open PRs](../CONTRIBUTING.md#pull-request-titles) to trigger
-  the check before making it mandatory.
-- Allow only squash merges. Under **Settings → General → Pull Requests**,
-  choose **Pull request title and description** for squash commits. Keep
-  the validated title when merging.
-- Protect `v*` tags.
-- Turn on immutable releases.
-- Turn on private vulnerability reporting.
+After the checks pass, `jhnlsn` approves the `release` environment under
+**Actions → release → Review deployments**. The publishing job then
+publishes the archives, packages, `install.sh`, signed checksums and
+attestations. It updates the Homebrew cask only if `HOMEBREW_TAP_TOKEN`
+is configured. Release tags cannot be moved or deleted.
 
 ## Behaviour learned from testing
 
