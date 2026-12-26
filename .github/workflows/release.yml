@@ -8,15 +8,33 @@ permissions:
   contents: read
 
 jobs:
+  source:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a tagged commit from main
+        run: |
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "::error::The release tag must point to a commit on main."
+            exit 1
+          fi
+
   ci:
+    needs: source
     uses: ./.github/workflows/ci.yml
   e2e:
+    needs: source
     uses: ./.github/workflows/e2e.yml
   installer:
+    needs: source
     uses: ./.github/workflows/installer.yml
 
   release:
     needs: [ci, e2e, installer]
+    environment: release
     runs-on: ubuntu-24.04
     permissions:
       contents: write # publish the release
