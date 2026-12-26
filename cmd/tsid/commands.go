@@ -172,8 +172,13 @@ func cmdStatus(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	return runStatus(ctx, cfg, path, tailnet.NewLocal(cfg.Socket), *asJSON)
+}
+
+func runStatus(ctx context.Context, cfg *config.Config, path string, tn tailnet.Client, asJSON bool) error {
 	var grants *store.Grants
 	if cfg.Role != config.RoleClient {
+		var err error
 		if grants, err = store.LoadGrants(filepath.Join(cfg.StateDir, store.GrantsFile)); err != nil {
 			return err
 		}
@@ -183,7 +188,7 @@ func cmdStatus(ctx context.Context, args []string) error {
 		return err
 	}
 	presented, importErr := store.LoadPresented(cfg.StateDir)
-	if *asJSON {
+	if asJSON {
 		if importErr != nil {
 			return importErr
 		}
@@ -193,10 +198,7 @@ func cmdStatus(ctx context.Context, args []string) error {
 			"state_dir": cfg.StateDir, "grants": grants, "hosts": hosts,
 		})
 	}
-	return printStatus(ctx, cfg, path, grants, hosts, tailnet.NewLocal(cfg.Socket))
-}
 
-func printStatus(ctx context.Context, cfg *config.Config, path string, grants *store.Grants, hosts *store.Hosts, tn tailnet.Client) error {
 	now := time.Now()
 	fmt.Printf("%s\nlogin:      %s%s\nconfig:     %s\nstate:      %s\ncapability: %s\ntargets:    %s\n",
 		version.String(), orDash(cfg.LocalUser), map[bool]string{true: " (shadow mode)"}[cfg.Shadow], path, cfg.StateDir,
@@ -317,10 +319,7 @@ func cmdList(ctx context.Context, args []string) error {
 					if login.SourceID != n.StableID {
 						node += " (via " + n.Name + ")"
 					}
-					opts := strings.Join(login.Options, ",")
-					if opts == "" {
-						opts = "-"
-					}
+					opts := loginOptions(n, login, u, "-")
 					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\tin %s\n", node, u, opts, login.Key.Fingerprint(), n.Expires.Sub(now).Round(time.Minute))
 				}
 			}
@@ -339,6 +338,19 @@ func cmdList(ctx context.Context, args []string) error {
 		}
 	}
 	return tw.Flush()
+}
+
+// Direct keys use the selected user's grant. Presented keys carry the
+// restrictions resolved for both the publisher and the source device.
+func loginOptions(n *store.NodeGrant, login store.PresentedKey, user, empty string) string {
+	opts := login.Options
+	if login.SourceID == n.StableID {
+		opts = n.Users[user]
+	}
+	if len(opts) == 0 {
+		return empty
+	}
+	return strings.Join(opts, ",")
 }
 
 func cmdWhy(ctx context.Context, args []string) error {
@@ -381,10 +393,7 @@ func cmdWhy(ctx context.Context, args []string) error {
 				if userMatch && u != q {
 					continue
 				}
-				opts := strings.Join(login.Options, ",")
-				if opts == "" {
-					opts = "no options"
-				}
+				opts := loginOptions(n, login, u, "no options")
 				fmt.Printf("  may log in:  %s (%s)\n", u, opts)
 			}
 			if n.OwnerID != 0 {
