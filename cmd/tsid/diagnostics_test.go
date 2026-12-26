@@ -92,9 +92,23 @@ func TestCLIDebug(t *testing.T) {
 	}
 }
 
+func statusText(t *testing.T, tn tailnet.Client) string {
+	t.Helper()
+	cfg, path, err := resolveConfig("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _ := captureCLI(t, func() {
+		if err := runStatus(t.Context(), cfg, path, tn, false); err != nil {
+			t.Fatal(err)
+		}
+	})
+	return out
+}
+
 func TestCLIStatusReceipts(t *testing.T) {
-	cfg := config.Default(config.Peer, t.TempDir())
-	cfg.LocalUser, cfg.Shadow = "deploy", true
+	state := cliHome(t, `local_user = "deploy"
+shadow = true`)
 	tn := &diagnosticClient{Fake: tailnet.NewFake(tailnet.Node{ShortName: "desktop"})}
 	now := time.Now()
 	h := &store.Hosts{Heartbeat: now, Agents: map[string]store.Agent{
@@ -106,16 +120,8 @@ func TestCLIStatusReceipts(t *testing.T) {
 			LastSuccess: &store.Receipt{Time: now.Add(-time.Minute), AcceptedUsers: []string{"deploy"}, AcceptedKeys: []string{"key"}},
 			Rejected:    []store.Rejected{{Reason: "key rejected"}}},
 	}}
-	status := func() string {
-		t.Helper()
-		out, _ := captureCLI(t, func() {
-			if err := printStatus(t.Context(), cfg, "config.toml", &store.Grants{}, h, tn); err != nil {
-				t.Fatal(err)
-			}
-		})
-		return out
-	}
-	out := status()
+	saveState(t, state, store.HostsFile, h)
+	out := statusText(t, tn)
 	requireText(t, out, "deploy (shadow mode)", "Running as desktop", "STALE", "exchange failed; last success", "(users deploy, 1 keys); key rejected")
 	agents, receipts, ok := strings.Cut(out, "Receipts (")
 	if !ok {
@@ -128,8 +134,8 @@ func TestCLIStatusReceipts(t *testing.T) {
 		}
 	}
 	tn.statusErr = errors.New("offline")
-	h = &store.Hosts{}
-	requireText(t, status(), "unreachable (offline)", "No exchanges yet")
+	saveState(t, state, store.HostsFile, store.Hosts{})
+	requireText(t, statusText(t, tn), "unreachable (offline)", "No exchanges yet")
 }
 
 func TestCLIDoctorReportsFailures(t *testing.T) {
